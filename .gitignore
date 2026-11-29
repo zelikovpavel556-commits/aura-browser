@@ -1,0 +1,18 @@
+# Сборка и тяжёлые зависимости
+build/
+deps/*.aar
+deps/jars/
+deps/_resolve/
+deps/_rtxt_*
+deps/gecko/
+deps/rtxt_*.txt
+
+# Готовые APK и подпись
+*.apk
+keystore.jks
+.gh_token
+
+# Разное
+*.log
+__pycache__/
+*.pyc
