@@ -29,6 +29,11 @@ public final class GeckoEngineView extends FrameLayout {
 
         void onDownload(String url, String contentDisposition, String mime);
 
+        void onBeforeUnload(
+                org.mozilla.geckoview.GeckoSession.PromptDelegate.BeforeUnloadPrompt prompt,
+                org.mozilla.geckoview.GeckoResult<
+                        org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse> result);
+
         void onFilePrompt(
                 org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt prompt,
                 org.mozilla.geckoview.GeckoResult<
@@ -82,14 +87,9 @@ public final class GeckoEngineView extends FrameLayout {
                 .build();
         session = new GeckoSession(opts);
         view = new GeckoView(c);
-        view.setSession(session);
-        // GeckoView не открывает сессию сам — без этого экран остаётся белым.
-        try {
-            if (!session.isOpen()) session.open(runtime);
-        } catch (Throwable ignored) {
-        }
         addView(view, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        view.setSession(session);
 
         session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
             @Override
@@ -156,6 +156,24 @@ public final class GeckoEngineView extends FrameLayout {
 
         session.setPromptDelegate(new GeckoSession.PromptDelegate() {
             @Override
+            public GeckoResult<PromptResponse> onBeforeUnloadPrompt(
+                    final GeckoSession s,
+                    final BeforeUnloadPrompt prompt) {
+                final GeckoResult<PromptResponse> res = new GeckoResult<>();
+                if (listener == null) {
+                    res.complete(prompt.confirm(AllowOrDeny.ALLOW));
+                    return res;
+                }
+                post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (listener != null) listener.onBeforeUnload(prompt, res);
+                    }
+                });
+                return res;
+            }
+
+            @Override
             public GeckoResult<PromptResponse> onFilePrompt(final GeckoSession s,
                                                              final FilePrompt prompt) {
                 final GeckoResult<PromptResponse> res = new GeckoResult<>();
@@ -199,6 +217,11 @@ public final class GeckoEngineView extends FrameLayout {
                 if (listener != null) listener.onLocation(url, title);
             }
         });
+        // Сессию открываем только после регистрации всех делегатов.
+        try {
+            if (!session.isOpen()) session.open(runtime);
+        } catch (Throwable ignored) {
+        }
     }
 
     private boolean blocked(String uri) {
@@ -285,6 +308,14 @@ public final class GeckoEngineView extends FrameLayout {
 
     public String currentTitle() {
         return title;
+    }
+
+    /** Высота клавиатуры: Gecko должен сдвигать поле ввода вместе с вью. */
+    public void setKeyboardInset(int px) {
+        try {
+            view.setVerticalClipping(px);
+        } catch (Throwable ignored) {
+        }
     }
 
     public boolean canBack() {

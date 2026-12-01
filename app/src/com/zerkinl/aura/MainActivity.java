@@ -352,6 +352,16 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         if (home != null) {
             home.setPadding(0, U.dp(2), 0, U.dp(20));
         }
+        if (engineBox != null) {
+            FrameLayout.LayoutParams elp =
+                    (FrameLayout.LayoutParams) engineBox.getLayoutParams();
+            if (elp != null && (elp.topMargin != topH || elp.bottomMargin != botH)) {
+                elp.topMargin = topH;
+                elp.bottomMargin = botH;
+                engineBox.setLayoutParams(elp);
+            }
+        }
+        if (geckoView != null) geckoView.setKeyboardInset(imeInset);
     }
 
     private void isEdgeToEdge() {
@@ -573,7 +583,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             t.page.web.onResume();
         } catch (Throwable ignored) {
         }
-        if (geckoVisible() && !t.isHome() && !t.url.isEmpty()) {
+        if (prev != cur && geckoVisible() && !t.isHome() && !t.url.isEmpty()) {
             geckoView.load(t.url);
         }
         home.setTranslationX(0f);
@@ -1343,26 +1353,115 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                 }
 
                 @Override
+                public void onBeforeUnload(
+                        final org.mozilla.geckoview.GeckoSession.PromptDelegate.BeforeUnloadPrompt prompt,
+                        final org.mozilla.geckoview.GeckoResult<
+                                org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse> res) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            AuraDialog.confirm(MainActivity.this, p,
+                                    "Несохранённые данные",
+                                    "Покинуть страницу? Введённые данные могут быть потеряны.",
+                                    new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            res.complete(prompt.confirm(
+                                                    org.mozilla.geckoview.AllowOrDeny.ALLOW));
+                                        }
+                                    },
+                                    new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            res.complete(prompt.confirm(
+                                                    org.mozilla.geckoview.AllowOrDeny.DENY));
+                                        }
+                                    });
+                        }
+                    });
+                }
+
+                @Override
                 public void onFilePrompt(
                         final org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt prompt,
                         final org.mozilla.geckoview.GeckoResult<
                                 org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse> res) {
                     pendingFilePrompt = prompt;
                     pendingFileResult = res;
+                    final Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                    fallback.setType("*/*");
+                    fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     try {
                         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                         pick.addCategory(Intent.CATEGORY_OPENABLE);
                         String[] types = prompt.mimeTypes;
-                        pick.setType(types != null && types.length > 0 && !types[0].isEmpty()
-                                ? types[0] : "*/*");
+                        String base = "*/*";
+                        java.util.ArrayList<String> clean =
+                                new java.util.ArrayList<String>();
+                        boolean images = false;
+                        if (types != null) {
+                            for (String one : types) {
+                                if (one == null) continue;
+                                String t = one.trim().toLowerCase(java.util.Locale.US);
+                                if (t.isEmpty()) continue;
+                                if (t.startsWith(".")) t = t.substring(1);
+                                if (t.equals("apk")) {
+                                    clean.add("application/vnd.android.package-archive");
+                                    continue;
+                                }
+                                if (t.equals("png")) {
+                                    clean.add("image/png");
+                                    images = true;
+                                    continue;
+                                }
+                                if (t.equals("jpg") || t.equals("jpeg")) {
+                                    clean.add("image/jpeg");
+                                    images = true;
+                                    continue;
+                                }
+                                if (t.equals("gif")) {
+                                    clean.add("image/gif");
+                                    images = true;
+                                    continue;
+                                }
+                                if (t.equals("webp")) {
+                                    clean.add("image/webp");
+                                    images = true;
+                                    continue;
+                                }
+                                if (t.startsWith("image/")) {
+                                    clean.add(t);
+                                    images = true;
+                                    continue;
+                                }
+                                // Настоящий MIME-тип вида type/subtype.
+                                if (t.contains("/") && !t.contains("*")) clean.add(t);
+                            }
+                        }
+                        if (images) {
+                            base = "image/*";
+                        } else if (!clean.isEmpty()) {
+                            base = clean.get(0);
+                        }
+                        pick.setType(base);
+                        if (clean.size() > 1 && !images) {
+                            pick.putExtra(Intent.EXTRA_MIME_TYPES,
+                                    clean.toArray(new String[0]));
+                        }
                         pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                         pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                         startActivityForResult(pick, GECKO_FILE_PICK);
                     } catch (Throwable t) {
-                        res.complete(prompt.dismiss());
-                        pendingFilePrompt = null;
-                        pendingFileResult = null;
+                        writePickerError(t);
+                        try {
+                            startActivityForResult(fallback, GECKO_FILE_PICK);
+                        } catch (Throwable ignored) {
+                            res.complete(prompt.dismiss());
+                            pendingFilePrompt = null;
+                            pendingFileResult = null;
+                        }
                     }
                 }
             });
@@ -1839,6 +1938,26 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         toast("Скачиваю: " + U.ellipsize(e.name, 28));
     }
 
+    private void writePickerError(Throwable t) {
+        try {
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                    "aura_picker_error.txt");
+            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+            cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_DOWNLOADS);
+            android.net.Uri uri = getContentResolver().insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            java.io.OutputStream os = getContentResolver().openOutputStream(uri);
+            if (os != null) {
+                java.io.PrintWriter out = new java.io.PrintWriter(os);
+                t.printStackTrace(out);
+                out.close();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void startDownloadService() {
         try {
             Intent i = new Intent(this, DownloadService.class);
@@ -2195,20 +2314,30 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                     }
                 }
                 try {
+                    java.util.ArrayList<android.net.Uri> paths =
+                            new java.util.ArrayList<android.net.Uri>();
                     for (android.net.Uri u : chosen) {
                         try {
                             getContentResolver().takePersistableUriPermission(u,
                                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         } catch (Throwable ignored) {
                         }
+                        try {
+                            String path = localPath(u);
+                            paths.add(path != null
+                                    ? android.net.Uri.fromFile(new java.io.File(path)) : u);
+                        } catch (Throwable ignored) {
+                            paths.add(u);
+                        }
                     }
                     if (chosen.isEmpty()) {
                         pendingFileResult.complete(pendingFilePrompt.dismiss());
                     } else {
                         pendingFileResult.complete(pendingFilePrompt.confirm(this,
-                                chosen.toArray(new android.net.Uri[0])));
+                                paths.toArray(new android.net.Uri[0])));
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    writePickerError(t);
                 }
             }
             pendingFilePrompt = null;
@@ -2256,7 +2385,14 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        recreate();
+        root.post(new Runnable() {
+            @Override
+            public void run() {
+                WindowInsets wi = root.getRootWindowInsets();
+                if (wi != null) readInsets(wi);
+                layoutInsets();
+            }
+        });
     }
 
     @Override

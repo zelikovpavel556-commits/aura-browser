@@ -152,6 +152,40 @@ public final class AuraDialog {
         });
     }
 
+    /** Диалог подтверждения с двумя своими кнопками. */
+    public static void confirm(Context c, Palette p, String title, String message,
+                               final Runnable yes, final Runnable no) {
+        ViewGroup host = root(c);
+        if (host == null) return;
+        final FrameLayer holder = new FrameLayer(c, p, host);
+        holder.box.addView(U.bold(c, title, 19, p.onSurface));
+        TextView msg = U.text(c, message, 14, p.onSurfaceVariant, false);
+        LinearLayout.LayoutParams mp = U.fill();
+        mp.topMargin = U.dp(10);
+        holder.box.addView(msg, mp);
+        LinearLayout row = U.row(c);
+        row.setGravity(Gravity.END);
+        LinearLayout.LayoutParams lp = U.fill();
+        lp.topMargin = U.dp(16);
+        holder.box.addView(row, lp);
+        row.addView(button(c, p, "Остаться", false, new Runnable() {
+            @Override
+            public void run() {
+                ((ViewGroup) holder.layer.getParent()).removeView(holder.layer);
+                if (no != null) no.run();
+            }
+        }));
+        LinearLayout.LayoutParams yp = U.wrap();
+        yp.leftMargin = U.dp(8);
+        row.addView(button(c, p, "Уйти", true, new Runnable() {
+            @Override
+            public void run() {
+                ((ViewGroup) holder.layer.getParent()).removeView(holder.layer);
+                if (yes != null) yes.run();
+            }
+        }), yp);
+    }
+
     public static void error(Context c, Palette p, String title, String message,
                              final Runnable retry) {
         ViewGroup host = root(c);

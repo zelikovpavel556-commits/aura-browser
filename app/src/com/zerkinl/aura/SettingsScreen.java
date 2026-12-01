@@ -421,7 +421,7 @@ public class SettingsScreen extends FrameLayout {
             ver = getContext().getPackageManager()
                     .getPackageInfo(getContext().getPackageName(), 0).versionName;
         } catch (Exception e) {
-            ver = "1.5";
+            ver = "1.5.5";
         }
         TextView v = U.text(getContext(), "Версия " + ver + " · Material You",
                 12, p.onSurfaceVariant);
