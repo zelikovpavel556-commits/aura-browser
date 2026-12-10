@@ -28,6 +28,7 @@ public class ThemeHelp extends FrameLayout {
         this.listener = l;
         setVisibility(GONE);
         setBackgroundColor(p.background);
+        setClickable(true);
         setElevation(U.elev(70));
 
         LinearLayout col = U.col(c);

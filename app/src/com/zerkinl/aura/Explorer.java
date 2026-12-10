@@ -33,6 +33,13 @@ public class Explorer extends FrameLayout {
     private final LinearLayout emptyBox;
     private final TextView titleView;
     private final LinearLayout folderRow;
+    private final LinearLayout periodRow;
+    private final Runnable searchRun = new Runnable() {
+        @Override
+        public void run() {
+            rebuild();
+        }
+    };
     private EditText query;
     private String period = "Все";
     private String folder = "";
@@ -45,6 +52,7 @@ public class Explorer extends FrameLayout {
         this.listener = l;
         setVisibility(GONE);
         setBackgroundColor(p.background);
+        setClickable(true);
         setElevation(U.dpf(40));
 
         LinearLayout col = U.col(c);
@@ -114,7 +122,9 @@ public class Explorer extends FrameLayout {
 
             @Override
             public void onTextChanged(CharSequence s, int a, int b, int cc) {
-                rebuild();
+                // Пересборка на каждую букву парсила всю историю заново.
+                removeCallbacks(searchRun);
+                postDelayed(searchRun, 180);
             }
 
             @Override
@@ -124,19 +134,9 @@ public class Explorer extends FrameLayout {
         tools.addView(query, new LinearLayout.LayoutParams(0, U.dp(44), 1f));
         col.addView(tools, U.fill());
 
-        LinearLayout periods = U.row(c);
-        periods.setPadding(U.dp(14), U.dp(2), U.dp(14), U.dp(8));
-        for (final String label : new String[]{"Все", "Сегодня", "7 дней", "30 дней"}) {
-            TextView chip = chip(label, label.equals(period), new Runnable() {
-                @Override
-                public void run() {
-                    period = label;
-                    rebuild();
-                }
-            });
-            periods.addView(chip, chipLp());
-        }
-        col.addView(periods, U.fill());
+        periodRow = U.row(c);
+        periodRow.setPadding(U.dp(14), U.dp(2), U.dp(14), U.dp(8));
+        col.addView(periodRow, U.fill());
 
         folderRow = U.row(c);
         folderRow.setPadding(U.dp(14), 0, U.dp(14), U.dp(8));
@@ -149,15 +149,18 @@ public class Explorer extends FrameLayout {
         list = U.col(c);
         list.setPadding(U.dp(14), 0, U.dp(14), 0);
         scroll.addView(list, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        col.addView(scroll, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // Пустое состояние живёт там же, где список, и не наезжает на шапку.
+        FrameLayout body = new FrameLayout(c);
+        body.addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         emptyBox = U.col(c);
         emptyBox.setGravity(Gravity.CENTER);
         emptyBox.setVisibility(GONE);
+        emptyBox.setPadding(U.dp(30), 0, U.dp(30), U.dp(40));
         FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        emptyBox.setPadding(U.dp(30), U.dp(90), U.dp(30), 0);
-        addView(emptyBox, elp);
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        body.addView(emptyBox, elp);
+        col.addView(body, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
     public boolean isOpen() {
@@ -168,8 +171,9 @@ public class Explorer extends FrameLayout {
         this.bookmarks = bookmarks;
         titleView.setText(bookmarks ? "Закладки" : "История");
         action.setVisibility(bookmarks ? GONE : VISIBLE);
-        rebuild();
         open = true;
+        animate().cancel(); // незаконченное закрытие иначе спрячет экран
+        rebuild();
         setVisibility(VISIBLE);
         setAlpha(0f);
         setTranslationY(U.dpf(26));
@@ -182,6 +186,18 @@ public class Explorer extends FrameLayout {
         emptyBox.removeAllViews();
         List<Store.Item> all = bookmarks ? Store.favorites(getContext()) : Store.history(getContext());
         folderRow.removeAllViews();
+        // Подсветка периода строится заново: раньше чипы создавались один раз
+        // и «Все» оставалось выделенным при любом фильтре.
+        periodRow.removeAllViews();
+        for (final String label : new String[]{"Все", "Сегодня", "7 дней", "30 дней"}) {
+            periodRow.addView(chip(label, label.equals(period), new Runnable() {
+                @Override
+                public void run() {
+                    period = label;
+                    rebuild();
+                }
+            }), chipLp());
+        }
         if (bookmarks) {
             String[] folders = {"", "Работа", "Личное", "Избранное"};
             for (final String f : folders) {
@@ -404,7 +420,7 @@ public class Explorer extends FrameLayout {
                 .withEndAction(new Runnable() {
                     @Override
                     public void run() {
-                        setVisibility(GONE);
+                        if (!open) setVisibility(GONE);
                         if (after != null) after.run();
                     }
                 }).start();

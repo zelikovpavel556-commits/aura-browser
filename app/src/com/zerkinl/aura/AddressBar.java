@@ -57,6 +57,8 @@ public class AddressBar extends FrameLayout {
 
     private boolean editing;
     private boolean loading;
+    /** Слой стекла под содержимым; null — обычная заливка. */
+    private GlassView glass;
     private String url = "";
     private String placeholder = "Поиск в интернете или адрес";
 
@@ -129,7 +131,10 @@ public class AddressBar extends FrameLayout {
         ((LayoutParams) line.getLayoutParams()).gravity = Gravity.BOTTOM;
         ((LayoutParams) line.getLayoutParams()).bottomMargin = U.dp(3);
 
-        U.bg(this, U.themed("address", p.cHigh, 27, p), Palette.alpha(p.onSurface, 0.08f), 27);
+        glass = Glass.attachBar(this);
+        if (glass != null) setBackground(null);
+        else U.bg(this, U.themed("address", p.cHigh, 27, p),
+                Palette.alpha(p.onSurface, 0.08f), 27);
 
         input.setOnClickListener(new OnClickListener() {
             @Override
@@ -220,7 +225,12 @@ public class AddressBar extends FrameLayout {
     }
 
     public void applyPalette(Palette np) {
-        U.bg(this, U.themed("address", np.cHigh, 27, np), Palette.alpha(np.onSurface, 0.08f), 27);
+        if (glass == null) {
+            U.bg(this, U.themed("address", np.cHigh, 27, np),
+                    Palette.alpha(np.onSurface, 0.08f), 27);
+        } else {
+            glass.setTint(Palette.alpha(np.cHigh, 0.55f));
+        }
         line.color(np.primary);
         input.setTextColor(np.onSurface);
         input.setHintTextColor(Palette.alpha(np.onSurfaceVariant, 0.85f));
@@ -238,10 +248,15 @@ public class AddressBar extends FrameLayout {
         input.selectAll();
         // У темы своя картинка с собственной рамкой — дополнительный контур
         // при фокусе давал бы второй ободок. Оставляем обводку только у обычных скинов.
-        Drawable editBg = Theme.active() != null && Theme.active().has("address")
-                ? U.themed("address", p.cLowest, 27, p)
-                : U.themedStroke("address", p.cLowest, 27, 1.6f, p.primary, p);
-        U.bg(this, editBg, Palette.alpha(p.primary, 0.10f), 27);
+        if (glass != null) {
+            // при вводе стекло чуть плотнее — видно, что строка в фокусе
+            glass.setTint(Palette.alpha(p.primary, 0.32f));
+        } else {
+            Drawable editBg = Theme.active() != null && Theme.active().has("address")
+                    ? U.themed("address", p.cLowest, 27, p)
+                    : U.themedStroke("address", p.cLowest, 27, 1.6f, p.primary, p);
+            U.bg(this, editBg, Palette.alpha(p.primary, 0.10f), 27);
+        }
         trailingIcon.type(Icon.FORWARD);
         showKeyboard();
         if (listener != null) listener.onEditing(true);
@@ -254,10 +269,19 @@ public class AddressBar extends FrameLayout {
         input.clearFocus();
         input.setFocusable(false);
         input.setFocusableInTouchMode(false);
-        U.bg(this, U.themed("address", p.cHigh, 27, p), Palette.alpha(p.onSurface, 0.08f), 27);
+        if (glass != null) glass.setTint(Palette.alpha(p.cHigh, 0.55f));
+        else U.bg(this, U.themed("address", p.cHigh, 27, p),
+                Palette.alpha(p.onSurface, 0.08f), 27);
         display(url);
         updateTrailingIcon();
         if (listener != null) listener.onEditing(false);
+    }
+
+    /** Переснять страницу под строкой (после загрузки, поворота, возврата в окно). */
+    public void refreshGlass() {
+        if (glass != null) {
+            Glass.refresh(this, glass, p.cHigh);
+        }
     }
 
     public void setUrl(String u) {

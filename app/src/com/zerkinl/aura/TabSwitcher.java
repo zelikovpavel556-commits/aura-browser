@@ -45,6 +45,7 @@ public class TabSwitcher extends FrameLayout {
         this.p = p;
         this.listener = l;
         setVisibility(GONE);
+        setClickable(true);
         setElevation(U.elev(40));
 
         addView(new AuraBg(c, p, Skin.current()), new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -146,6 +147,7 @@ public class TabSwitcher extends FrameLayout {
 
     public void show(List<Tab> tabs, int current) {
         open = true;
+        animate().cancel();
         tabsRef = tabs;
         curRef = current;
         setVisibility(VISIBLE);
@@ -218,7 +220,8 @@ public class TabSwitcher extends FrameLayout {
 
         Bitmap thumb = t.thumb;
         if (thumb == null && t.page != null && t.page.getWidth() > 0) {
-            thumb = Fx.thumb(t.page, U.dp(220), h);
+            // 160 dp хватает: при 220 dp на каждую вкладку уходило ~1,6 МБ
+            thumb = Fx.thumb(t.page, U.dp(160), h);
             t.thumb = thumb;
         }
 
@@ -379,7 +382,7 @@ public class TabSwitcher extends FrameLayout {
         animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
             @Override
             public void run() {
-                setVisibility(GONE);
+                if (!open) setVisibility(GONE);
                 if (after != null) after.run();
             }
         }).start();

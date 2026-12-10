@@ -30,6 +30,8 @@ public class LineIndicator extends View {
     public void setProgress(float value) {
         value = Math.max(0, Math.min(100, value));
         if (anim != null) anim.cancel();
+        // новая загрузка началась, пока старая ещё гасла — гасим её анимацию
+        animate().cancel();
         if (value < shown) {
             shown = value;
             invalidate();
@@ -59,6 +61,7 @@ public class LineIndicator extends View {
     }
 
     public void start() {
+        animate().cancel();
         shown = 6;
         setAlpha(1f);
         invalidate();

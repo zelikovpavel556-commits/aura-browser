@@ -74,6 +74,7 @@ public class MediaScreen extends FrameLayout {
         this.listener = l;
         setVisibility(GONE);
         setBackgroundColor(0xFF0B0B0E);
+        setClickable(true);
         setElevation(U.dpf(50));
 
         stage = new FrameLayout(c);

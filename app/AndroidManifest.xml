@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.zerkinl.aura"
-    android:versionCode="17"
-    android:versionName="1.5.5">
+    android:versionCode="22"
+    android:versionName="1.7">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
@@ -60,7 +60,7 @@
         <provider
             android:name=".DownloadFileProvider"
             android:authorities="com.zerkinl.aura.files"
-            android:exported="true"
+            android:exported="false"
             android:grantUriPermissions="true" />
 
         <receiver

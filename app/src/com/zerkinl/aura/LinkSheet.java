@@ -1,13 +1,11 @@
 package com.zerkinl.aura;
 
 import android.content.Context;
-import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Меню долгого нажатия на ссылку или картинку. */
+/** Меню долгого нажатия на ссылку или картинку — как в Chrome. */
 public class LinkSheet extends Sheet {
 
     public interface Listener {
@@ -31,6 +29,18 @@ public class LinkSheet extends Sheet {
     }
 
     public void show(String url, boolean image) {
+        show(image ? url : null, image ? null : url);
+    }
+
+    /**
+     * Картинка и ссылка отдельно: у картинки внутри ссылки в меню
+     * есть действия и для самой картинки, и для ссылки.
+     */
+    public void show(final String imageUrl, final String linkUrl) {
+        final boolean hasImage = imageUrl != null && !imageUrl.isEmpty();
+        final boolean hasLink = linkUrl != null && !linkUrl.isEmpty();
+        if (!hasImage && !hasLink) return;
+
         card.removeAllViews();
         addHandle();
 
@@ -38,14 +48,15 @@ public class LinkSheet extends Sheet {
         LinearLayout body = U.col(c);
         body.setPadding(U.dp(14), U.dp(2), U.dp(14), U.navInset + U.dp(16));
 
-        String host = Store.host(url);
-        if (host.isEmpty()) host = image ? "Картинка" : "Ссылка";
+        final String main = hasLink ? linkUrl : imageUrl;
+        String host = Store.host(main);
+        if (host.isEmpty()) host = hasImage ? "Картинка" : "Ссылка";
 
         TextView head = U.bold(c, host, 16, p.onSurface);
         head.setPadding(U.dp(10), U.dp(4), U.dp(10), 0);
         body.addView(head);
 
-        TextView sub = U.text(c, url, 11.5f, p.onSurfaceVariant);
+        TextView sub = U.text(c, main, 11.5f, p.onSurfaceVariant);
         sub.setPadding(U.dp(10), U.dp(4), U.dp(10), 0);
         U.singleLine(sub);
         body.addView(sub);
@@ -53,38 +64,53 @@ public class LinkSheet extends Sheet {
         View gap = new View(c);
         body.addView(gap, new LinearLayout.LayoutParams(1, U.dp(8)));
 
-        if (image) {
+        if (hasImage) {
             body.addView(row(Icon.IMAGE, "Открыть изображение", new Runnable() {
                 @Override
                 public void run() {
-                    listener.onOpenHere(url);
+                    listener.onOpenHere(imageUrl);
                 }
             }));
             body.addView(row(Icon.DOWNLOAD, "Скачать изображение", new Runnable() {
                 @Override
                 public void run() {
-                    listener.onDownload(url, true);
+                    listener.onDownload(imageUrl, true);
+                }
+            }));
+            body.addView(row(Icon.COPY, "Скопировать адрес картинки", new Runnable() {
+                @Override
+                public void run() {
+                    listener.onCopy(imageUrl);
                 }
             }));
         }
-        body.addView(row(Icon.PLUS, "Открыть в новой вкладке", new Runnable() {
-            @Override
-            public void run() {
-                listener.onNewTab(url);
-            }
-        }));
-        body.addView(row(Icon.COPY, "Скопировать ссылку", new Runnable() {
-            @Override
-            public void run() {
-                listener.onCopy(url);
-            }
-        }));
-        body.addView(row(Icon.SHARE, "Поделиться", new Runnable() {
-            @Override
-            public void run() {
-                listener.onShare(url);
-            }
-        }));
+
+        if (hasLink) {
+            body.addView(row(Icon.OPEN, "Открыть ссылку", new Runnable() {
+                @Override
+                public void run() {
+                    listener.onOpenHere(linkUrl);
+                }
+            }));
+            body.addView(row(Icon.PLUS, "Открыть в новой вкладке", new Runnable() {
+                @Override
+                public void run() {
+                    listener.onNewTab(linkUrl);
+                }
+            }));
+            body.addView(row(Icon.COPY, "Скопировать ссылку", new Runnable() {
+                @Override
+                public void run() {
+                    listener.onCopy(linkUrl);
+                }
+            }));
+            body.addView(row(Icon.SHARE, "Поделиться", new Runnable() {
+                @Override
+                public void run() {
+                    listener.onShare(linkUrl);
+                }
+            }));
+        }
 
         card.addView(body, new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));

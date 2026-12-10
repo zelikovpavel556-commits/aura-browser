@@ -12,6 +12,9 @@ public abstract class Sheet extends FrameLayout {
 
     protected final Palette p;
     protected final LinearLayout card;
+    /** Карточка вместе со стеклом под ней: двигается и анимируется как одно целое. */
+    protected final FrameLayout cardBox;
+    private final GlassView glass;
     protected final View scrim;
     private boolean open;
     private float startY;
@@ -34,13 +37,24 @@ public abstract class Sheet extends FrameLayout {
             }
         });
 
+        cardBox = new FrameLayout(c);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        addView(cardBox, lp);
+
         card = new LinearLayout(c);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(U.themedCorners("menu", p.cLowest, 30, 30, 0, 0, p));
-        card.setElevation(U.elev(16));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        addView(card, lp);
+        cardBox.addView(card, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+        glass = Glass.attachSheet(cardBox, card);
+        if (glass != null) {
+            glass.setElevation(U.elev(16));
+            glass.setRadius(U.dpf(28f));
+        } else {
+            card.setElevation(U.elev(16));
+        }
         card.setOnTouchListener(new OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent e) {
@@ -54,19 +68,19 @@ public abstract class Sheet extends FrameLayout {
                         float dy = e.getRawY() - startY;
                         if (dy > U.dpf(6)) dragging = true;
                         if (dragging) {
-                            card.setTranslationY(Math.max(0, dy));
-                            scrim.setAlpha(Math.max(0f, 1f - dy / Math.max(1f, card.getHeight())));
+                            cardBox.setTranslationY(Math.max(0, dy));
+                            scrim.setAlpha(Math.max(0f, 1f - dy / Math.max(1f, cardBox.getHeight())));
                         }
                         return dragging;
                     }
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL: {
                         if (!dragging) return false;
-                        boolean gone = card.getTranslationY() > U.dpf(110);
+                        boolean gone = cardBox.getTranslationY() > U.dpf(110);
                         dragging = false;
                         if (gone) close();
                         else {
-                            card.animate().translationY(0f).setDuration(260)
+                            cardBox.animate().translationY(0f).setDuration(260)
                                     .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f))
                                     .start();
                             scrim.animate().alpha(1f).setDuration(200).start();
@@ -95,14 +109,26 @@ public abstract class Sheet extends FrameLayout {
 
     public void show() {
         open = true;
+        // отменяем незаконченное закрытие: его withEndAction иначе спрятал бы
+        // уже показанную панель
+        cardBox.animate().cancel();
         setVisibility(VISIBLE);
         scrim.setAlpha(0f);
         scrim.animate().alpha(1f).setDuration(280).start();
-        card.post(new Runnable() {
+        if (glass != null) {
+            // фон снимаем уже после того, как карточка получила размер
+            cardBox.post(new Runnable() {
+                @Override
+                public void run() {
+                    Glass.refresh(cardBox, glass, p.cLowest);
+                }
+            });
+        }
+        cardBox.post(new Runnable() {
             @Override
             public void run() {
-                card.setTranslationY(card.getHeight() + U.dpf(40));
-                card.animate().translationY(0f)
+                cardBox.setTranslationY(cardBox.getHeight() + U.dpf(40));
+                cardBox.animate().translationY(0f)
                         .setDuration(360)
                         .setInterpolator(new android.view.animation.DecelerateInterpolator(1.35f))
                         .start();
@@ -121,14 +147,16 @@ public abstract class Sheet extends FrameLayout {
         }
         open = false;
         scrim.animate().alpha(0f).setDuration(220).start();
-        card.animate().translationY(card.getHeight() + U.dpf(30))
+        cardBox.animate().translationY(cardBox.getHeight() + U.dpf(30))
                 .setDuration(240)
                 .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f))
                 .withEndAction(new Runnable() {
                     @Override
                     public void run() {
-                        setVisibility(GONE);
-                        card.setTranslationY(0f);
+                        if (!open) {
+                            setVisibility(GONE);
+                            cardBox.setTranslationY(0f);
+                        }
                         if (after != null) after.run();
                     }
                 }).start();

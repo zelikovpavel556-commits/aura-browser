@@ -161,7 +161,17 @@ public class DownloadsScreen extends FrameLayout {
     }
 
     public void open() {
+        if (open) {
+            // уже открыто: обновляем содержимое, а не плодим вторую цепочку тиков
+            rebuild();
+            if (!ticking) {
+                ticking = true;
+                tick();
+            }
+            return;
+        }
         open = true;
+        animate().cancel(); // незаконченное закрытие иначе спрячет экран
         setVisibility(VISIBLE);
         setAlpha(0f);
         setTranslationY(U.dpf(26));
@@ -176,26 +186,29 @@ public class DownloadsScreen extends FrameLayout {
         if (!open) return;
         open = false;
         ticking = false;
+        removeCallbacks(tickRun);
         dismissConfirmNow();
         animate().alpha(0f).translationY(U.dpf(20)).setDuration(220)
                 .withEndAction(new Runnable() {
                     @Override
                     public void run() {
-                        setVisibility(GONE);
+                        if (!open) setVisibility(GONE);
                     }
                 }).start();
         listener.onClose();
     }
 
+    private final Runnable tickRun = new Runnable() {
+        @Override
+        public void run() {
+            tick();
+        }
+    };
+
     private void tick() {
         if (!ticking) return;
         update();
-        postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                tick();
-            }
-        }, 800);
+        postDelayed(tickRun, 800);
     }
 
     private List<AuraDownloads.Entry> query() {

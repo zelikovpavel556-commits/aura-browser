@@ -23,11 +23,21 @@ public class DownloadFileProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        // getLastPathSegment() уже декодирует имя: второй Uri.decode() ломал
+        // файлы с «%» в названии и пропускал «../» за пределы Downloads.
         String name = uri.getLastPathSegment();
         if (name == null) throw new FileNotFoundException("Нет имени файла");
         File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        File f = new File(dir, Uri.decode(name));
-        if (!f.exists()) throw new FileNotFoundException(f.getAbsolutePath());
+        File f = new File(dir, name);
+        try {
+            String root = dir.getCanonicalPath() + File.separator;
+            if (!f.getCanonicalPath().startsWith(root)) {
+                throw new FileNotFoundException("Путь вне Downloads");
+            }
+        } catch (java.io.IOException e) {
+            throw new FileNotFoundException("Путь вне Downloads");
+        }
+        if (!f.exists() || f.isDirectory()) throw new FileNotFoundException(f.getAbsolutePath());
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
     }
 

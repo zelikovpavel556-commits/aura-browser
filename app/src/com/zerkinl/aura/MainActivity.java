@@ -41,7 +41,8 @@ import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-public class MainActivity extends Activity implements HomeView.Listener, AddressBar.Listener {
+public class MainActivity extends Activity
+        implements HomeView.Listener, AddressBar.Listener {
 
     private Palette p;
     private FrameLayout root;
@@ -49,6 +50,9 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     private LinearLayout topHolder;
     private AddressBar bar;
     private LinearLayout bottomBar;
+    /** Панель кнопок в обёртке со стеклом (null — стекло выключено). */
+    private FrameLayout bottomBox;
+    private GlassView bottomGlass;
     private HomeView home;
     private Icon backIcon, fwdIcon, homeIcon, tabsIcon;
     private TextView tabBadge;
@@ -63,9 +67,67 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     private final List<Tab> tabs = new ArrayList<>();
     private int cur = -1;
     private int imeInset;
+    /** Высота клавиатуры, уже применённая к странице (чтобы не дёргать её каждый кадр). */
+    private int imeApplied;
+    /** Полоска загрузки страницы как в Chrome. */
+    private LineIndicator loadLine;
+    private boolean barBottom;
+    private NavSheet panel;
+    private final android.os.Handler ui =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    /** Снимок под панелями идёт кадровым циклом, пока страница едет. */
+    private boolean glassLoop;
+    private long glassUntil;
+    private final Runnable glassShot = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing()) {
+                glassLoop = false;
+                return;
+            }
+            if (bar != null) bar.refreshGlass();
+            if (bottomGlass != null && bottomBox != null) {
+                Glass.refresh(bottomBox, bottomGlass, 0);
+            }
+            // пока страница едет — новый снимок каждый кадр; снимок, который
+            // ещё в полёте, сам отсеет лишние (см. Glass.refresh)
+            if (GlassView.enabled && android.os.SystemClock.uptimeMillis() < glassUntil) {
+                ui.postDelayed(this, 16);
+            } else {
+                glassLoop = false;
+            }
+        }
+    };
+
+    /**
+     * Страница поехала: гоняем снимки кадр за кадром, ещё немного после
+     * последнего события. Не «поставить в очередь и ждать» — иначе стекло
+     * оживало только когда палец отпускали.
+     */
+    private void glassSoon(long delay) {
+        if (!GlassView.enabled) return;
+        glassUntil = android.os.SystemClock.uptimeMillis() + 400;
+        if (glassLoop) return;
+        glassLoop = true;
+        ui.postDelayed(glassShot, delay);
+    }
+    private final Runnable imeSettle = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || content == null) return;
+            if (imeApplied != imeInset) {
+                imeApplied = imeInset;
+                layoutInsets();
+            }
+        }
+    };
     private boolean incognito;
     private boolean engineDefault;
-    private boolean pendingEngine;
+    /** Адрес локального файла, после загрузки которого надо уйти в движок. */
+    private String pendingEngineUrl;
+    /** С какой темой и масштабом шрифта собран этот экран. */
+    private int lastUiMode;
+    private float lastFontScale;
 
     private TabSwitcher switcher;
     private MenuSheet menu;
@@ -90,7 +152,16 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         }
     };
 
-    private void installCrashLog() {
+    private static boolean crashLogInstalled;
+
+    /**
+     * Обработчик ставим один раз за процесс и держим только контекст
+     * приложения: иначе каждая пересборка активити добавляла звену в цепочку
+     * ещё одну мёртвую активити и по второму файлу на каждое падение.
+     */
+    private static synchronized void installCrashLog(final android.content.Context app) {
+        if (crashLogInstalled) return;
+        crashLogInstalled = true;
         final Thread.UncaughtExceptionHandler old =
                 Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
@@ -103,9 +174,9 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                     cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
                     cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
                             android.os.Environment.DIRECTORY_DOWNLOADS);
-                    android.net.Uri uri = getContentResolver().insert(
+                    android.net.Uri uri = app.getContentResolver().insert(
                             android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-                    java.io.OutputStream os = getContentResolver().openOutputStream(uri);
+                    java.io.OutputStream os = app.getContentResolver().openOutputStream(uri);
                     if (os != null) {
                         java.io.PrintWriter out = new java.io.PrintWriter(os);
                         error.printStackTrace(out);
@@ -122,13 +193,17 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        installCrashLog();
+        android.content.res.Configuration cfg = getResources().getConfiguration();
+        lastUiMode = cfg.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        lastFontScale = cfg.fontScale;
+        installCrashLog(getApplicationContext());
         U.init(this);
         AuraDownloads.get().init(this);
         AdBlock.init(this);
         incognito = Store.bool(this, "incognito", false);
         engineDefault = Store.bool(this, "engine_default", true);
         p = Palette.get(this);
+        Glass.sync(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         isEdgeToEdge();
 
@@ -165,8 +240,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
 
     private void buildUi() {
         root = new FrameLayout(this);
-        AuraBg bg = new AuraBg(this, p, Skin.current());
-        root.addView(bg, new FrameLayout.LayoutParams(
+        root.addView(new AuraBg(this, p, Skin.current()), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
 
@@ -174,11 +248,17 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         root.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        buildClassicUi();
+        applyInsets();
+    }
+
+    /** Классическая Аура: прежняя разметка, ничего не тронуто. */
+    private void buildClassicUi() {
+        barBottom = Store.bool(this, "bar_bottom", false);
         home = new HomeView(this, p, this);
-        content.addView(home, new FrameLayout.LayoutParams(
+        content.addView(home.view(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // верх: адресная строка
         topHolder = new SwipeBar(this, swipeListener);
         topHolder.setOrientation(LinearLayout.VERTICAL);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
@@ -186,23 +266,70 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                 Gravity.TOP);
         root.addView(topHolder, tlp);
 
-        bar = new AddressBar(this, p);
-        bar.setListener(this);
+        loadLine = new LineIndicator(this);
+        loadLine.color(p.primary);
+        root.addView(loadLine, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, U.dp(3), Gravity.TOP));
+
+        AddressBar classic = new AddressBar(this, p);
+        classic.setListener(this);
+        bar = classic;
+
+        bottomBar = new SwipeBar(this, swipeListener);
+        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        if (barBottom) {
+            // Адресная строка внизу, а панель кнопок живёт в меню «⋮».
+            bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+            FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM);
+            nlp.setMargins(U.dp(14), 0, U.dp(14), 0);
+            root.addView(bottomBar, nlp);
+
+            bottomBar.addView(classic, new LinearLayout.LayoutParams(
+                    0, U.dp(54), 1f));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    U.dp(46), U.dp(46));
+            dlp.leftMargin = U.dp(8);
+            bottomBar.addView(navButton(Icon.MORE, new Runnable() {
+                @Override
+                public void run() {
+                    openPanel();
+                }
+            }), dlp);
+            return;
+        }
+
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, U.dp(54));
         blp.setMargins(U.dp(14), 0, U.dp(14), 0);
-        topHolder.addView(bar, blp);
+        topHolder.addView(classic, blp);
 
-        // низ: панель навигации
-        bottomBar = new SwipeBar(this, swipeListener);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         bottomBar.setBackground(U.themed("navbar", p.cHigh, 32, p));
         bottomBar.setElevation(U.elev(8));
+
+        if (GlassView.enabled) {
+            // Стекло живёт в обёртке: у самой панели линейная раскладка с весами,
+            // лишний ребёнок сломал бы кнопки.
+            FrameLayout box = new FrameLayout(this);
+            GlassView g = Glass.attachPanel(box);
+            if (g != null) {
+                box.addView(bottomBar, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                bottomBar.setBackground(null);
+                bottomBar.setElevation(0);
+                bottomBox = box;
+                bottomGlass = g;
+            }
+        }
+
         FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, U.dp(64), Gravity.BOTTOM);
         nlp.setMargins(U.dp(14), 0, U.dp(14), 0);
-        root.addView(bottomBar, nlp);
+        root.addView(bottomBox != null ? bottomBox : bottomBar, nlp);
 
         backIcon = null;
         bottomBar.addView(navButton(Icon.BACK, new Runnable() {
@@ -230,8 +357,50 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                 openMenu();
             }
         }), weightLp());
+    }
 
-        applyInsets();
+    /** Что двигать, когда панель прячется: обёртку со стеклом или саму панель. */
+    private View barHolder() {
+        return bottomBox != null ? bottomBox : bottomBar;
+    }
+
+    private int chromeTop() {
+        if (barBottom) return U.statusInset + U.dp(8);
+        return U.statusInset + U.dp(8 + 54 + 10);
+    }
+
+    private int chromeBottom() {
+        return U.navInset + U.dp(12 + (barBottom ? 54 : 64) + 6);
+    }
+
+    /**
+     * Верх страницы. Со стеклом страница уходит под адресную строку: панель
+     * плавает над содержимым и преломляет то, что под ней, а не пустоту.
+     */
+    private int pageTop() {
+        if (GlassView.enabled) return U.statusInset;
+        return chromeTop();
+    }
+
+    /**
+     * Низ страницы: со стеклом страница уходит под нижнюю панель — и когда она
+     * внизу, и когда адресная строка сама стоит внизу: иначе под ней нечего
+     * преломлять и она выглядит непрозрачной плитой.
+     */
+    private int pageBottom() {
+        int used = imeApplied;
+        if (GlassView.enabled) {
+            return used > 0 ? used + U.dp(4) : U.navInset;
+        }
+        return used > 0 ? used + U.dp(4) : chromeBottom();
+    }
+
+    /** Поднять панели над страницей Gecko: она добавляется последней. */
+    private void raiseChrome() {
+        if (topHolder != null) topHolder.bringToFront();
+        View panel = barHolder();
+        if (panel != null) panel.bringToFront();
+        if (loadLine != null) loadLine.bringToFront();
     }
 
     private LinearLayout.LayoutParams weightLp() {
@@ -315,15 +484,23 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         boolean changed = ime != imeInset;
         imeInset = ime;
         layoutInsets();
-        if (changed) applyKeyboard();
+        if (changed) {
+            applyKeyboard();
+            // Клавиатура выезжает кадрами: если ужимать страницу каждый кадр,
+            // Gecko пересчитывает вёрстку по десять раз и всё дёргается.
+            ui.removeCallbacks(imeSettle);
+            ui.postDelayed(imeSettle, 90);
+        }
     }
 
     /** Клавиатура: страница ужимается до неё, нижняя панель уезжает. */
     private void applyKeyboard() {
+        if (barBottom) return;
         boolean kb = imeInset > 0;
-        int h = bottomBar.getHeight() > 0 ? bottomBar.getHeight() : U.dp(64);
-        bottomBar.animate().cancel();
-        bottomBar.animate()
+        View panel = barHolder();
+        int h = panel.getHeight() > 0 ? panel.getHeight() : U.dp(64);
+        panel.animate().cancel();
+        panel.animate()
                 .translationY(kb ? h + U.navInset + U.dp(26) : 0f)
                 .alpha(kb ? 0f : 1f)
                 .setDuration(kb ? 200 : 280)
@@ -331,10 +508,25 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     }
 
     private void layoutInsets() {
-        int topH = U.statusInset + U.dp(8 + 54 + 10);
-        int botH = imeInset > 0
-                ? imeInset + U.dp(4)
-                : U.navInset + U.dp(12 + 64 + 6);
+        int topH = pageTop();
+        boolean kb = imeInset > 0;
+        int used = imeApplied;
+        int botH = pageBottom();
+
+        if (barBottom && bottomBar != null) {
+            // Панель с адресом прячется под клавиатурой, но остаётся видимой,
+            // пока человек набирает адрес.
+            boolean showBar = !kb || (bar != null && bar.isEditing());
+            FrameLayout.LayoutParams nlp =
+                    (FrameLayout.LayoutParams) bottomBar.getLayoutParams();
+            nlp.bottomMargin = kb ? imeInset + U.dp(4) : U.navInset + U.dp(12);
+            bottomBar.setLayoutParams(nlp);
+            bottomBar.setVisibility(showBar ? View.VISIBLE : View.INVISIBLE);
+            // Со стеклом строка плавает над страницей, приподнимать её не нужно.
+            if (used > 0 && showBar && !GlassView.enabled) {
+                botH = used + U.dp(4) + U.dp(54) + U.dp(8);
+            }
+        }
 
         FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) content.getLayoutParams();
         clp.topMargin = topH;
@@ -342,15 +534,41 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         content.setLayoutParams(clp);
 
         FrameLayout.LayoutParams tlp = (FrameLayout.LayoutParams) topHolder.getLayoutParams();
-        tlp.topMargin = U.statusInset + U.dp(8);
+        // Со стеклом панель плавает: щель сверху — это настоящая страница,
+        // которую преломляет верхняя кромка.
+        int barTop = U.statusInset + U.dp(GlassView.enabled ? 12 : 8);
+        tlp.topMargin = barTop;
         topHolder.setLayoutParams(tlp);
 
-        FrameLayout.LayoutParams nlp = (FrameLayout.LayoutParams) bottomBar.getLayoutParams();
-        nlp.bottomMargin = U.navInset + U.dp(12);
-        bottomBar.setLayoutParams(nlp);
+        if (loadLine != null) {
+            FrameLayout.LayoutParams llp =
+                    (FrameLayout.LayoutParams) loadLine.getLayoutParams();
+            // Со стеклом строка стоит над страницей: полоску кладём по верхнему
+            // краю плавающей адресной строки.
+            llp.topMargin = GlassView.enabled
+                    ? barTop
+                    : Math.max(U.statusInset, topH - U.dp(3));
+            loadLine.setLayoutParams(llp);
+        }
+
+        if (!barBottom) {
+            FrameLayout.LayoutParams nlp = (FrameLayout.LayoutParams)
+                    (bottomBox != null ? bottomBox : bottomBar).getLayoutParams();
+            nlp.bottomMargin = U.navInset + U.dp(12);
+            (bottomBox != null ? bottomBox : bottomBar).setLayoutParams(nlp);
+        }
 
         if (home != null) {
-            home.setPadding(0, U.dp(2), 0, U.dp(20));
+            int pad = U.dp(20);
+            int padTop = U.dp(2);
+            // Со стеклом панели плавают над страницей: последним строкам нужно
+            // место, чтобы не жить под ними, а главной — не заезжать под строку
+            // адреса.
+            if (GlassView.enabled) {
+                pad += U.dp(barBottom ? 54 : 64) + U.dp(18);
+                if (!barBottom) padTop += U.dp(12 + 54 + 10);
+            }
+            home.view().setPadding(0, padTop, 0, pad);
         }
         if (engineBox != null) {
             FrameLayout.LayoutParams elp =
@@ -359,9 +577,18 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                 elp.topMargin = topH;
                 elp.bottomMargin = botH;
                 engineBox.setLayoutParams(elp);
+                if (bottomGlass != null) {
+                    Glass.refresh(bottomBox, bottomGlass, 0);
+                }
             }
         }
-        if (geckoView != null) geckoView.setKeyboardInset(imeInset);
+        if (GlassView.enabled) {
+            // панели могли сдвинуться (клавиатура, поворот) — снимок под ними
+            // больше не совпадает со страницей
+            ui.removeCallbacks(glassShot);
+            glassLoop = false;
+            glassSoon(160);
+        }
     }
 
     private void isEdgeToEdge() {
@@ -415,6 +642,9 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         public void onStarted(PageView v, String url) {
             if (geckoVisible()) return;
             if (url == null || url.startsWith("about:")) return;
+            if (pendingEngineUrl != null && !pendingEngineUrl.equals(url)) {
+                pendingEngineUrl = null; // ушли на другой адрес
+            }
             Tab t = tabOf(v);
             if (t == null) return;
             t.loading = true;
@@ -442,8 +672,10 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                 Store.addHistory(MainActivity.this, t.url, t.title);
                 Store.addVisit(MainActivity.this, t.url);
             }
-            if (pendingEngine) {
-                pendingEngine = false;
+            // Только тот файл, ради которого флаг ставили: иначе «движок»
+            // включался на совершенно другой странице через минуту.
+            if (pendingEngineUrl != null && pendingEngineUrl.equals(url)) {
+                pendingEngineUrl = null;
                 openEngine();
             }
             if (t == current()) {
@@ -462,7 +694,13 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             Tab t = tabOf(v);
             if (t == null) return;
             t.progress = progress;
-            if (t == current()) bar.setProgress(progress);
+            if (t == current()) {
+                bar.setProgress(progress);
+                if (loadLine != null) {
+                    if (progress >= 100) loadLine.finish();
+                    else loadLine.setProgress(progress);
+                }
+            }
         }
 
         @Override
@@ -512,8 +750,8 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         }
 
         @Override
-        public boolean onLongPress(String url, boolean image) {
-            openLinkSheet(url, image);
+        public boolean onLongPress(String image, String link) {
+            openLinkSheet(image, link);
             return true;
         }
 
@@ -526,13 +764,13 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         public boolean onProtected(String url) {
             if (!Store.isProtected(MainActivity.this, url)) return false;
             final String target = url;
+            final Tab tgt = current();
             askPin(new Runnable() {
                 @Override
                 public void run() {
-                    Tab t = current();
-                    if (t == null) return;
-                    t.url = target;
-                    t.page.load(target);
+                    if (tgt == null || !tabs.contains(tgt)) return;
+                    tgt.url = target;
+                    tgt.page.load(target);
                     bar.setUrl(target);
                 }
             });
@@ -583,20 +821,31 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             t.page.web.onResume();
         } catch (Throwable ignored) {
         }
-        if (prev != cur && geckoVisible() && !t.isHome() && !t.url.isEmpty()) {
-            geckoView.load(t.url);
+        boolean enginePage = !t.isHome() && engineDefault && !t.url.isEmpty();
+        if (enginePage) {
+            ensureEngineBox();
+            if (geckoView != null) {
+                engineBox.setVisibility(View.VISIBLE);
+                if (geckoView.hasTab(cur)) geckoView.setTab(cur);
+                else geckoView.load(cur, t.url);
+            }
         }
-        home.setTranslationX(0f);
-        home.setAlpha(1f);
+        if (!enginePage || geckoView == null) {
+            if (engineBox != null) engineBox.setVisibility(View.GONE);
+        }
+        home.view().setTranslationX(0f);
+        home.view().setAlpha(1f);
         if (t.isHome()) {
-            home.setVisibility(View.VISIBLE);
+            home.view().setVisibility(View.VISIBLE);
             home.refresh();
         } else {
-            home.setVisibility(View.GONE);
-            t.page.setVisibility(View.VISIBLE);
+            home.view().setVisibility(View.GONE);
+            if (!enginePage || geckoView == null) t.page.setVisibility(View.VISIBLE);
         }
         if (animate && prev != index) {
-            View shown = t.isHome() ? home : t.page;
+            View shown = t.isHome() ? home.view()
+                    : (engineBox != null && engineBox.getVisibility() == View.VISIBLE
+                    ? engineBox : t.page);
             float from = (index > prev ? 1f : -1f) * U.dpf(30);
             shown.setTranslationX(from);
             shown.setAlpha(0.35f);
@@ -612,6 +861,12 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                 : "Поиск в интернете или адрес");
         updateNav();
         updateTabs();
+        if (GlassView.enabled) {
+            // другая вкладка — под стеклом другая страница
+            ui.removeCallbacks(glassShot);
+            glassLoop = false;
+            glassSoon(160);
+        }
     }
 
     /** Смахнули панель вбок: соседняя вкладка. */
@@ -626,8 +881,8 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     }
 
     private void updateTabs() {
-        if (tabBadge == null) return;
         int n = tabs.size();
+        if (tabBadge == null) return;
         if (n > 1) {
             tabBadge.setVisibility(View.VISIBLE);
             tabBadge.setText(String.valueOf(n));
@@ -638,6 +893,16 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
 
     private void closeTab(int index) {
         if (index < 0 || index >= tabs.size()) return;
+        // «Отменить» показывает только последнюю закрытую: прежнюю всё равно
+        // уже не вернуть, а её страница иначе жила бы вечно.
+        if (lastClosed != null) {
+            try {
+                lastClosed.page.destroy();
+            } catch (Throwable ignored) {
+            }
+            lastClosed = null;
+        }
+        if (geckoView != null) geckoView.closeTab(index);
         final Tab t = tabs.remove(index);
         content.removeView(t.page);
         t.page.setVisibility(View.GONE);
@@ -661,7 +926,10 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             newTab(null);
             return;
         }
-        if (cur >= tabs.size()) cur = tabs.size() - 1;
+        // Закрыли вкладку левее текущей — курсор должен сдвинуться на неё же,
+        // иначе открывается соседняя справа.
+        if (index < cur) cur--;
+        else if (cur >= tabs.size()) cur = tabs.size() - 1;
         select(cur, false);
         updateTabs();
         saveSession();
@@ -711,6 +979,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         lastClosed = null;
         int index = Math.min(lastClosedIndex, tabs.size());
         tabs.add(index, t);
+        if (geckoView != null) geckoView.insertTab(index);
         content.addView(t.page, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         select(index, false);
@@ -728,6 +997,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         Tab opener = t.opener;
         int index = tabs.indexOf(t);
         if (index < 0) return;
+        if (geckoView != null) geckoView.closeTab(index);
         tabs.remove(index);
         content.removeView(t.page);
         t.page.destroy();
@@ -744,6 +1014,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     }
 
     private void closeAllTabs() {
+        if (geckoView != null) geckoView.closeAllTabs();
         for (Tab t : new ArrayList<>(tabs)) {
             content.removeView(t.page);
             try {
@@ -757,7 +1028,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     }
 
     private void showPage(Tab t) {
-        home.setVisibility(View.GONE);
+        home.view().setVisibility(View.GONE);
         t.page.setVisibility(View.VISIBLE);
     }
 
@@ -773,7 +1044,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         } catch (Throwable ignored) {
         }
         t.page.setVisibility(View.GONE);
-        home.setVisibility(View.VISIBLE);
+        home.view().setVisibility(View.VISIBLE);
         home.refresh();
         bar.setUrl("");
         bar.setLoading(false);
@@ -788,13 +1059,14 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         if (t == null) return;
         if (Store.isProtected(this, url)) {
             final String target = url;
+            final Tab tgt = t;
             askPin(new Runnable() {
                 @Override
                 public void run() {
-                    Tab cur = current();
-                    if (cur == null) return;
-                    cur.url = target;
-                    cur.page.load(target);
+                    // пока вводили PIN, вкладку могли закрыть или переключить
+                    if (tgt == null || !tabs.contains(tgt)) return;
+                    tgt.url = target;
+                    tgt.page.load(target);
                     bar.setUrl(target);
                 }
             });
@@ -806,8 +1078,11 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         }
         t.url = url;
         t.loading = true;
-        home.setVisibility(View.GONE);
+        home.view().setVisibility(View.GONE);
         t.page.setVisibility(View.VISIBLE);
+        // Иначе сверху остаётся замороженная страница движка, а её колбэки
+        // молчат: видно старый сайт, спиннер не гаснет, история не идёт.
+        if (engineBox != null) engineBox.setVisibility(View.GONE);
         bar.setUrl(url);
         bar.setLoading(true);
         t.page.load(url);
@@ -841,7 +1116,11 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     }
 
     private void goBack() {
-        if (geckoVisible() && geckoView.back()) {
+        // Если страницу показывает Gecko, WebView трогать нельзя: у него
+        // своя, пустая история — от этого «назад» и срабатывал странно.
+        if (geckoVisible()) {
+            navKind = "back";
+            geckoView.back();
             updateNav();
             return;
         }
@@ -853,7 +1132,9 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     }
 
     private void goForward() {
-        if (geckoVisible() && geckoView.forward()) {
+        if (geckoVisible()) {
+            navKind = "forward";
+            geckoView.forward();
             updateNav();
             return;
         }
@@ -878,8 +1159,14 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     }
 
     private void animateBars(boolean editing) {
-        bottomBar.animate().cancel();
-        bottomBar.animate()
+        if (barBottom) {
+            // Адрес внизу: панель прячется только без клавиатуры, её не уводим.
+            layoutInsets();
+            return;
+        }
+        View panel = barHolder();
+        panel.animate().cancel();
+        panel.animate()
                 .translationY(editing ? U.dpf(110) : 0f)
                 .alpha(editing ? 0f : 1f)
                 .setDuration(editing ? 220 : 320)
@@ -888,7 +1175,11 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
 
     @Override
     public void onStopPressed() {
-        if (geckoVisible()) geckoView.stop();
+        if (geckoVisible()) {
+            geckoView.stop();
+            bar.setLoading(false);
+            return;
+        }
         Tab t = current();
         if (t != null) {
             t.page.web.stopLoading();
@@ -1090,13 +1381,14 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         }
     };
     private boolean geckoRecorded;
+    private String navKind = "";
     private static final int GECKO_FILE_PICK = 9022;
     private org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt pendingFilePrompt;
     private org.mozilla.geckoview.GeckoResult<
             org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse> pendingFileResult;
     private String geckoError;
 
-    private void openLinkSheet(final String url, boolean image) {
+    private void openLinkSheet(final String image, final String link) {
         if (linkSheet == null) {
             linkSheet = new LinkSheet(this, p, new LinkSheet.Listener() {
                 @Override
@@ -1135,7 +1427,52 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             root.addView(linkSheet, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        linkSheet.show(url, image);
+        linkSheet.show(image, link);
+    }
+
+    private boolean navBackAvailable() {
+        Tab t = current();
+        return geckoVisible() ? geckoView.canBack() : t != null && t.page.canGoBack();
+    }
+
+    private boolean navForwardAvailable() {
+        Tab t = current();
+        return geckoVisible() ? geckoView.canForward() : t != null && t.page.canGoForward();
+    }
+
+    /** Панель кнопок, вынесенная в «⋮» при адресной строке снизу. */
+    private void openPanel() {
+        if (panel == null) {
+            panel = new NavSheet(this, p, new NavSheet.Listener() {
+                @Override
+                public void onBack() {
+                    goBack();
+                }
+
+                @Override
+                public void onForward() {
+                    goForward();
+                }
+
+                @Override
+                public void onHome() {
+                    showHome();
+                }
+
+                @Override
+                public void onTabs() {
+                    openTabs();
+                }
+
+                @Override
+                public void onMenu() {
+                    openMenu();
+                }
+            });
+            root.addView(panel, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        panel.show(navBackAvailable(), navForwardAvailable());
     }
 
     private void openPatches() {
@@ -1149,6 +1486,9 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                     } else if ("incognito".equals(key)) {
                         incognito = Store.bool(MainActivity.this, "incognito", false);
                         toast(incognito ? "Инкогнито включено" : "Инкогнито выключено");
+                        // Приватность задаётся при создании сессии Gecko:
+                        // без пересоздания движок продолжал писать куки на диск.
+                        if (geckoView != null) geckoView.setPrivate(incognito);
                         saveSession();
                         select(cur, false);
                     } else {
@@ -1267,7 +1607,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
 
 
         try {
-            geckoView = new GeckoEngineView(this, p);
+            geckoView = new GeckoEngineView(this, p, incognito);
         } catch (Throwable t) {
             geckoView = null;
             geckoError = String.valueOf(t);
@@ -1311,12 +1651,38 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                 }
 
                 @Override
+                public void onScrolled() {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            glassSoon(0);
+                        }
+                    });
+                }
+
+                @Override
+                public void onLoadStart() {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            geckoRecorded = false; // новая страница — новая запись
+                            if (loadLine != null) loadLine.start();
+                        }
+                    });
+                }
+
+                @Override
                 public void onProgress(final int progress) {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             bar.setProgress(progress);
                             bar.setLoading(progress < 100);
+                            if (loadLine != null) {
+                                if (progress >= 100) loadLine.finish();
+                                else loadLine.setProgress(progress);
+                            }
+                            if (progress >= 100 && bar != null) bar.refreshGlass();
                             updateNav();
                             if (progress >= 100 && !geckoRecorded && !incognito) {
                                 geckoRecorded = true;
@@ -1353,6 +1719,23 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                 }
 
                 @Override
+                public void onDownloadStream(final java.io.InputStream body,
+                                             final String disposition,
+                                             final String mime, final String u) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            // Файл уже получен движком: сохраняем именно его,
+                            // а не скачиваем ссылку заново (иначе вместо PDF — страница).
+                            AuraDownloads.Entry e = AuraDownloads.get()
+                                    .addStream(body, disposition, mime, u);
+                            startDownloadService();
+                            toast("Скачиваю: " + U.ellipsize(e.name, 28));
+                        }
+                    });
+                }
+
+                @Override
                 public void onBeforeUnload(
                         final org.mozilla.geckoview.GeckoSession.PromptDelegate.BeforeUnloadPrompt prompt,
                         final org.mozilla.geckoview.GeckoResult<
@@ -1368,6 +1751,30 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                                         public void run() {
                                             res.complete(prompt.confirm(
                                                     org.mozilla.geckoview.AllowOrDeny.ALLOW));
+                                            final String from = geckoView.currentUrl();
+                                            String pending = geckoView.pendingNav();
+                                            if (pending == null || pending.isEmpty()) {
+                                                if ("back".equals(navKind)) {
+                                                    pending = geckoView.backTarget();
+                                                } else if ("forward".equals(navKind)) {
+                                                    pending = geckoView.forwardTarget();
+                                                }
+                                            }
+                                            navKind = "";
+                                            final String target = pending;
+                                            if (target != null && !target.isEmpty()
+                                                    && !target.equals(from)) {
+                                                // Если Gecko сам не продолжил переход,
+                                                // через мгновение дожимаем его вручную.
+                                                geckoView.postDelayed(new Runnable() {
+                                                    @Override
+                                                    public void run() {
+                                                        if (from.equals(geckoView.currentUrl())) {
+                                                            geckoView.load(cur, target);
+                                                        }
+                                                    }
+                                                }, 800);
+                                            }
                                         }
                                     },
                                     new Runnable() {
@@ -1375,6 +1782,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                                         public void run() {
                                             res.complete(prompt.confirm(
                                                     org.mozilla.geckoview.AllowOrDeny.DENY));
+                                            if (geckoView != null) geckoView.clearPendingNav();
                                         }
                                     });
                         }
@@ -1388,81 +1796,80 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                                 org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse> res) {
                     pendingFilePrompt = prompt;
                     pendingFileResult = res;
-                    final Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    fallback.addCategory(Intent.CATEGORY_OPENABLE);
-                    fallback.setType("*/*");
-                    fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                    try {
-                        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                        pick.addCategory(Intent.CATEGORY_OPENABLE);
-                        String[] types = prompt.mimeTypes;
-                        String base = "*/*";
-                        java.util.ArrayList<String> clean =
-                                new java.util.ArrayList<String>();
-                        boolean images = false;
-                        if (types != null) {
-                            for (String one : types) {
-                                if (one == null) continue;
-                                String t = one.trim().toLowerCase(java.util.Locale.US);
-                                if (t.isEmpty()) continue;
-                                if (t.startsWith(".")) t = t.substring(1);
-                                if (t.equals("apk")) {
-                                    clean.add("application/vnd.android.package-archive");
-                                    continue;
-                                }
-                                if (t.equals("png")) {
-                                    clean.add("image/png");
-                                    images = true;
-                                    continue;
-                                }
-                                if (t.equals("jpg") || t.equals("jpeg")) {
-                                    clean.add("image/jpeg");
-                                    images = true;
-                                    continue;
-                                }
-                                if (t.equals("gif")) {
-                                    clean.add("image/gif");
-                                    images = true;
-                                    continue;
-                                }
-                                if (t.equals("webp")) {
-                                    clean.add("image/webp");
-                                    images = true;
-                                    continue;
-                                }
-                                if (t.startsWith("image/")) {
-                                    clean.add(t);
-                                    images = true;
-                                    continue;
-                                }
-                                // Настоящий MIME-тип вида type/subtype.
-                                if (t.contains("/") && !t.contains("*")) clean.add(t);
+
+                    // Страница отдаёт расширения и MIME-типы вперемешку; если
+                    // оставить как есть, система не находит, чем открыть выбор.
+                    java.util.ArrayList<String> mimes = new java.util.ArrayList<String>();
+                    boolean anyType = false;
+                    if (prompt.mimeTypes != null) {
+                        for (String one : prompt.mimeTypes) {
+                            if (one == null) continue;
+                            String mime = mimeOf(one);
+                            if (mime == null) {
+                                anyType = true;
+                            } else if (!mimes.contains(mime)) {
+                                mimes.add(mime);
                             }
                         }
-                        if (images) {
-                            base = "image/*";
-                        } else if (!clean.isEmpty()) {
-                            base = clean.get(0);
-                        }
-                        pick.setType(base);
-                        if (clean.size() > 1 && !images) {
-                            pick.putExtra(Intent.EXTRA_MIME_TYPES,
-                                    clean.toArray(new String[0]));
-                        }
-                        pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    }
+                    String base;
+                    if (!anyType && mimes.size() == 1) {
+                        base = mimes.get(0);
+                    } else {
+                        base = "*/*";
+                    }
+
+                    if (prompt.type
+                            == org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt.Type.FOLDER) {
+                        // Сайт просит папку: системе нужен выбор дерева, а не файла.
+                        Intent tree = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                        tree.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                        startActivityForResult(pick, GECKO_FILE_PICK);
+                        if (openPicker(tree)) return;
+                    }
+
+                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    pick.addCategory(Intent.CATEGORY_OPENABLE);
+                    pick.setType(base);
+                    if (base.equals("*/*") && !mimes.isEmpty()) {
+                        pick.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
+                    }
+                    // Мультивыбор — только если страница сама его разрешает:
+                    // иначе Gecko отвечает на SINGLE-запрос отказом, и сайт
+                    // так и остаётся со своей менюшкой выбора фото.
+                    boolean multi = prompt.type
+                            == org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE;
+                    if (multi) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                    if (openPicker(pick)) return;
+
+                    Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                    fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                    fallback.setType(base);
+                    if (multi) fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    if (openPicker(fallback)) return;
+
+                    res.complete(prompt.dismiss());
+                    pendingFilePrompt = null;
+                    pendingFileResult = null;
+                }
+
+                /** Показать выбор файла; false — если система его не приняла. */
+                private boolean openPicker(Intent intent) {
+                    try {
+                        startActivityForResult(intent, GECKO_FILE_PICK);
+                        return true;
                     } catch (Throwable t) {
                         writePickerError(t);
-                        try {
-                            startActivityForResult(fallback, GECKO_FILE_PICK);
-                        } catch (Throwable ignored) {
-                            res.complete(prompt.dismiss());
-                            pendingFilePrompt = null;
-                            pendingFileResult = null;
-                        }
+                        return false;
                     }
+                }
+
+                @Override
+                public void onLongPress(String image, String link) {
+                    openLinkSheet(image, link);
                 }
             });
             col.addView(geckoView, new LinearLayout.LayoutParams(
@@ -1474,9 +1881,11 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
 
         FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        elp.topMargin = U.statusInset + U.dp(8 + 54 + 6);
-        elp.bottomMargin = U.navInset + U.dp(12 + 64 + 6);
+        elp.topMargin = pageTop();
+        elp.bottomMargin = pageBottom();
         root.addView(engineBox, elp);
+        // Страница теперь под панелями — вернуть стекло и полоску наверх.
+        raiseChrome();
     }
 
     private void closeEngine(boolean loadPage) {
@@ -1494,9 +1903,11 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     private void engineNavigate(final String url) {
         final Tab t = current();
         if (t == null) return;
+        navKind = "";
         t.url = url;
         t.loading = true;
-        home.setVisibility(View.GONE);
+        if (loadLine != null) loadLine.start();
+        home.view().setVisibility(View.GONE);
         t.page.setVisibility(View.GONE);
         bar.setUrl(url);
         bar.setLoading(true);
@@ -1511,7 +1922,7 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         }
         engineBox.setVisibility(View.VISIBLE);
         geckoRecorded = false;
-        geckoView.load(url);
+        geckoView.load(cur, url);
     }
 
     private void openEngine() {
@@ -1549,6 +1960,12 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     private void openSiteSheet() {
         final Tab t = current();
         if (t == null) return;
+        if (siteSheet != null) {
+            // host и web в панели зафиксированы: старую убираем, иначе на
+            // другом сайте открывались настройки первого.
+            root.removeView(siteSheet);
+            siteSheet = null;
+        }
         if (siteSheet == null) {
             siteSheet = new SiteSheet(this, p, Store.host(t.url), t.page.web,
                     new SiteSheet.Listener() {
@@ -1938,6 +2355,186 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
         toast("Скачиваю: " + U.ellipsize(e.name, 28));
     }
 
+    /** Расширение или MIME-тип — в настоящий MIME; null, если не понять. */
+    private static String mimeOf(String raw) {
+        if (raw == null) return null;
+        String t = raw.trim().toLowerCase(java.util.Locale.US);
+        if (t.isEmpty() || t.equals("*/*")) return null;
+        if (t.startsWith(".")) t = t.substring(1);
+        if (t.contains("/")) return t.contains("*") ? null : t;
+        if (t.equals("apk")) return "application/vnd.android.package-archive";
+        String mime = android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(t);
+        if (mime != null) return mime;
+        // Частые расширения, которых может не быть в таблице системы.
+        if (t.equals("heic") || t.equals("heif")) return "image/heic";
+        if (t.equals("webp")) return "image/webp";
+        if (t.equals("avif")) return "image/avif";
+        if (t.equals("txt")) return "text/plain";
+        if (t.equals("csv")) return "text/csv";
+        if (t.equals("json")) return "application/json";
+        if (t.equals("zip")) return "application/zip";
+        return null;
+    }
+
+    /** Отдать странице уже скопированные файлы. */
+    private void deliverPicked(
+            org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt prompt,
+            org.mozilla.geckoview.GeckoResult<
+                    org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse> result,
+            int type, java.util.ArrayList<android.net.Uri> ready, int resultCode) {
+        if (isFinishing()) {
+            try {
+                result.complete(prompt.dismiss());
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+        if (type != org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+                && ready.size() > 1) {
+            ready = new java.util.ArrayList<android.net.Uri>(ready.subList(0, 1));
+        }
+        try {
+            if (ready.isEmpty()) {
+                result.complete(prompt.dismiss());
+                if (resultCode == RESULT_OK) {
+                    toast("Не удалось открыть выбранный файл");
+                }
+            } else {
+                result.complete(prompt.confirm(this,
+                        ready.toArray(new android.net.Uri[0])));
+                pickerLog("отдано странице: " + ready.size());
+            }
+        } catch (Throwable t) {
+            writePickerError(t);
+            pickerLog("ошибка ответа: " + t);
+            try {
+                result.complete(prompt.dismiss());
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Выбранный файл → обычный файл в кэше приложения. */
+    private android.net.Uri copyToPick(android.net.Uri u) {
+        if (u == null) return null;
+        String scheme = u.getScheme();
+        if (scheme == null) return null;
+        if (scheme.equals("file")) return u;
+        try {
+            if (android.provider.DocumentsContract.isTreeUri(u)) return u;
+        } catch (Throwable ignored) {
+        }
+        java.io.InputStream in = null;
+        java.io.OutputStream out = null;
+        try {
+            java.io.File dir = new java.io.File(getCacheDir(), "picks");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            cleanPicks(dir);
+            String name = pickName(u);
+            java.io.File f = new java.io.File(dir,
+                    System.currentTimeMillis() + "_" + name);
+            in = getContentResolver().openInputStream(u);
+            if (in == null) return null;
+            out = new java.io.FileOutputStream(f);
+            byte[] buf = new byte[131072];
+            long total = 0;
+            int r;
+            while ((r = in.read(buf)) != -1) {
+                total += r;
+                if (total > 512L * 1024 * 1024) throw new java.io.IOException("файл слишком велик");
+                out.write(buf, 0, r);
+            }
+            out.close();
+            out = null;
+            in.close();
+            in = null;
+            return android.net.Uri.fromFile(f);
+        } catch (Throwable t) {
+            pickerLog("копирование: " + t);
+            return null;
+        } finally {
+            try {
+                if (out != null) out.close();
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (in != null) in.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private String pickName(android.net.Uri u) {
+        String name = null;
+        try {
+            android.database.Cursor c = getContentResolver().query(u,
+                    new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
+                    null, null, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) name = c.getString(0);
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (name == null) name = u.getLastPathSegment();
+        if (name == null) name = "file";
+        name = name.replace('/', '_').replace('\\', '_');
+        return name;
+    }
+
+    /** Старые копии не копим: кэш иначе пухнет после каждой отправки фото. */
+    private void cleanPicks(java.io.File dir) {
+        long now = System.currentTimeMillis();
+        java.io.File[] all = dir.listFiles();
+        if (all == null) return;
+        for (java.io.File f : all) {
+            if (now - f.lastModified() > 6L * 60 * 60 * 1000) f.delete();
+        }
+    }
+
+    /** Короткий журнал выбора файла — на случай, если что-то опять не так. */
+    private void pickerLog(String msg) {
+        try {
+            android.net.Uri collection =
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            android.net.Uri target = null;
+            android.database.Cursor c = getContentResolver().query(collection,
+                    new String[]{android.provider.MediaStore.MediaColumns._ID},
+                    android.provider.MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                    new String[]{"aura_picker.log"}, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) {
+                        target = android.content.ContentUris.withAppendedId(
+                                collection, c.getLong(0));
+                    }
+                } finally {
+                    c.close();
+                }
+            }
+            if (target == null) {
+                android.content.ContentValues cv = new android.content.ContentValues();
+                cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                        "aura_picker.log");
+                cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+                cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                        android.os.Environment.DIRECTORY_DOWNLOADS);
+                target = getContentResolver().insert(collection, cv);
+            }
+            if (target == null) return;
+            java.io.OutputStream os = getContentResolver().openOutputStream(target, "wa");
+            if (os == null) return;
+            java.io.PrintWriter w = new java.io.PrintWriter(os);
+            w.println(new java.util.Date() + "  " + msg);
+            w.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void writePickerError(Throwable t) {
         try {
             android.content.ContentValues cv = new android.content.ContentValues();
@@ -2071,9 +2668,9 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     /** Открыть локальный HTML: из проводника или выбранный вручную. */
     private void openLocal(Uri uri) {
         if (uri == null) return;
-        pendingEngine = true;
         String path = localPath(uri);
         String url = path != null ? Uri.fromFile(new File(path)).toString() : uri.toString();
+        pendingEngineUrl = url;
         if (current() != null && current().isHome()) openInCurrent(url);
         else newTab(url);
     }
@@ -2211,6 +2808,10 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             switcher.close(null);
             return;
         }
+        if (panel != null && panel.isOpen()) {
+            panel.close();
+            return;
+        }
         if (menu != null && menu.isOpen()) {
             menu.close();
             return;
@@ -2223,11 +2824,8 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             siteSheet.close();
             return;
         }
-        if (engineBox != null && engineBox.getVisibility() == View.VISIBLE) {
-            if (geckoView != null && geckoView.back()) return;
-            closeEngine(false);
-            return;
-        }
+        // Экраны поверх страницы закрываются первыми: иначе «назад» уводит
+        // сайт по истории, пока закладки или загрузки ещё открыты.
         if (explorer != null && explorer.isOpen()) {
             explorer.close(null);
             return;
@@ -2244,8 +2842,13 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             settings.close();
             return;
         }
-        if (bar.isEditing()) {
+        if (bar != null && bar.isEditing()) {
             bar.collapse();
+            return;
+        }
+        if (engineBox != null && engineBox.getVisibility() == View.VISIBLE) {
+            if (geckoView != null && geckoView.back()) return;
+            showHome();
             return;
         }
         Tab t = current();
@@ -2271,7 +2874,14 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
         handleIntent(intent);
+        // Виджет при уже запущенном браузере приходит сюда, а не в onCreate:
+        // без этого его кнопки «Поиск» и «Загрузки» не работали.
+        if (intent != null) {
+            if (intent.getBooleanExtra("focus_search", false) && bar != null) bar.beginEdit();
+            if (intent.getBooleanExtra("open_downloads", false)) openDownloads();
+        }
     }
 
     @Override
@@ -2300,48 +2910,57 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
             return;
         }
         if (requestCode == GECKO_FILE_PICK) {
-            if (pendingFilePrompt != null && pendingFileResult != null) {
-                java.util.ArrayList<android.net.Uri> chosen =
-                        new java.util.ArrayList<android.net.Uri>();
-                if (data != null) {
-                    android.content.ClipData clip = data.getClipData();
-                    if (clip != null) {
-                        for (int i = 0; i < clip.getItemCount(); i++) {
-                            chosen.add(clip.getItemAt(i).getUri());
-                        }
-                    } else if (data.getData() != null) {
-                        chosen.add(data.getData());
-                    }
-                }
-                try {
-                    java.util.ArrayList<android.net.Uri> paths =
-                            new java.util.ArrayList<android.net.Uri>();
-                    for (android.net.Uri u : chosen) {
-                        try {
-                            getContentResolver().takePersistableUriPermission(u,
-                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                        } catch (Throwable ignored) {
-                        }
-                        try {
-                            String path = localPath(u);
-                            paths.add(path != null
-                                    ? android.net.Uri.fromFile(new java.io.File(path)) : u);
-                        } catch (Throwable ignored) {
-                            paths.add(u);
-                        }
-                    }
-                    if (chosen.isEmpty()) {
-                        pendingFileResult.complete(pendingFilePrompt.dismiss());
-                    } else {
-                        pendingFileResult.complete(pendingFilePrompt.confirm(this,
-                                paths.toArray(new android.net.Uri[0])));
-                    }
-                } catch (Throwable t) {
-                    writePickerError(t);
-                }
-            }
+            final org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt prompt =
+                    pendingFilePrompt;
+            final org.mozilla.geckoview.GeckoResult<
+                    org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse> result =
+                    pendingFileResult;
             pendingFilePrompt = null;
             pendingFileResult = null;
+            if (prompt == null || result == null) return;
+
+            java.util.ArrayList<android.net.Uri> chosen =
+                    new java.util.ArrayList<android.net.Uri>();
+            if (data != null) {
+                android.content.ClipData clip = data.getClipData();
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        chosen.add(clip.getItemAt(i).getUri());
+                    }
+                } else if (data.getData() != null) {
+                    chosen.add(data.getData());
+                }
+            }
+            pickerLog("результат=" + resultCode + ", файлов=" + chosen.size()
+                    + ", тип=" + prompt.type);
+
+            final java.util.ArrayList<android.net.Uri> picked =
+                    new java.util.ArrayList<android.net.Uri>(chosen);
+            final int pickType = prompt.type;
+            final int code = resultCode;
+
+            // Копируем выбранное в свой кэш в фоне и отдаём Gecko file://.
+            // Часть галерей (Google Фото и подобные) отдаёт такие content://,
+            // которые движок прочитать не может — файл молча терялся, а сайт
+            // так и оставался со своей менюшкой выбора фото.
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final java.util.ArrayList<android.net.Uri> ready =
+                            new java.util.ArrayList<android.net.Uri>();
+                    for (android.net.Uri u : picked) {
+                        android.net.Uri local = copyToPick(u);
+                        if (local != null) ready.add(local);
+                        else pickerLog("не прочитан: " + u);
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            deliverPicked(prompt, result, pickType, ready, code);
+                        }
+                    });
+                }
+            }).start();
             return;
         }
         if (requestCode == PageView.FILE_PICK) {
@@ -2350,12 +2969,33 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
                     t.page.onActivityResult(requestCode, resultCode, data);
                 }
             }
+            // Вкладку могли закрыть, пока открыт выбор файла: её страница
+            // ещё жива в «Отменить», и без этого поле выбора висело навсегда.
+            if (lastClosed != null && lastClosed.page != null
+                    && !tabs.contains(lastClosed)) {
+                lastClosed.page.onActivityResult(requestCode, resultCode, data);
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        // requestPermissions(..., 44) отдаёт ответ только сюда, в
+        // onActivityResult эта ветка никогда не попадала.
+        if (requestCode == 44 && results != null && results.length > 0
+                && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+                && bar != null) {
+            bar.startVoice();
         }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        ui.removeCallbacks(glassShot);
+        glassLoop = false;
         saveSession();
         for (Tab t : tabs) {
             try {
@@ -2367,13 +3007,40 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacks(glassShot);
+        glassLoop = false;
+        ui.removeCallbacks(imeSettle);
         super.onDestroy();
+        // Каждая смена темы пересобирает активити: без этого старые страницы
+        // и сессии Gecko оставались жить и копились до нехватки памяти.
+        for (Tab t : tabs) {
+            try {
+                if (t != null && t.page != null) t.page.destroy();
+            } catch (Throwable ignored) {
+            }
+        }
+        tabs.clear();
+        if (lastClosed != null) {
+            try {
+                lastClosed.page.destroy();
+            } catch (Throwable ignored) {
+            }
+            lastClosed = null;
+        }
+        if (geckoView != null) {
+            try {
+                geckoView.setListener(null);
+                geckoView.closeAllTabs();
+            } catch (Throwable ignored) {
+            }
+        }
         if (bar != null) bar.destroy();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (bar != null) bar.refreshGlass();
         for (Tab t : tabs) {
             try {
                 t.page.web.onResume();
@@ -2385,6 +3052,18 @@ public class MainActivity extends Activity implements HomeView.Listener, Address
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // Ночная тема и масштаб шрифта приходят сюда (они в configChanges),
+        // а палитра закэширована: без пересборки интерфейс оставался старым.
+        int mode = newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        boolean themeChanged = mode != lastUiMode;
+        boolean fontChanged = Math.abs(newConfig.fontScale - lastFontScale) > 0.01f;
+        lastUiMode = mode;
+        lastFontScale = newConfig.fontScale;
+        if (themeChanged || fontChanged) {
+            Palette.reset();
+            recreate();
+            return;
+        }
         root.post(new Runnable() {
             @Override
             public void run() {

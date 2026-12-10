@@ -111,7 +111,12 @@ public final class Fx {
     /** Скруглённый скриншот веб-страницы для карточки вкладки. */
     public static Bitmap thumb(View v, int w, int h) {
         if (w <= 0 || h <= 0) return null;
-        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Bitmap b;
+        try {
+            b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        } catch (OutOfMemoryError e) {
+            return null; // превью не стоит падения браузера
+        }
         Canvas c = new Canvas(b);
         c.drawColor(0xFFFFFFFF);
         float sx = (float) w / Math.max(1, v.getWidth());

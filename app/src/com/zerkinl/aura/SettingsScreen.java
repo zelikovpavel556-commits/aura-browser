@@ -38,6 +38,7 @@ public class SettingsScreen extends FrameLayout {
         this.listener = l;
         setVisibility(GONE);
         setBackgroundColor(p.background);
+        setClickable(true);
         setElevation(U.dpf(40));
 
         LinearLayout col = U.col(c);
@@ -240,6 +241,37 @@ public class SettingsScreen extends FrameLayout {
         chLp.topMargin = U.dp(10);
         card.addView(colorHint, chLp);
 
+        final boolean barBottom = Store.bool(getContext(), "bar_bottom", false);
+        LinearLayout.LayoutParams bbLp = U.fill();
+        bbLp.topMargin = U.dp(14);
+        card.addView(settingRow("Адресная строка внизу",
+                barBottom ? "Включено · кнопки панели в меню «⋮»"
+                        : "Выключено · панель кнопок внизу экрана",
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean now = Store.bool(getContext(), "bar_bottom", false);
+                        Store.setBool(getContext(), "bar_bottom", !now);
+                        listener.onChanged();
+                    }
+                }), bbLp);
+
+        if (GlassView.supported(getContext())) {
+            final boolean glassOn = Glass.on(getContext());
+            LinearLayout.LayoutParams glp = U.fill();
+            glp.topMargin = U.dp(10);
+            card.addView(settingRow("Жидкое стекло",
+                    glassOn ? "Включено · панели из стекла поверх страницы"
+                            : "Выключено · обычные панели",
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            Glass.toggle(getContext(), !Glass.on(getContext()));
+                            listener.onChanged();
+                        }
+                    }), glp);
+        }
+
         body.addView(card, cardLp());
         body.addView(space(8));
 
@@ -421,7 +453,7 @@ public class SettingsScreen extends FrameLayout {
             ver = getContext().getPackageManager()
                     .getPackageInfo(getContext().getPackageName(), 0).versionName;
         } catch (Exception e) {
-            ver = "1.5.5";
+            ver = "1.7";
         }
         TextView v = U.text(getContext(), "Версия " + ver + " · Material You",
                 12, p.onSurfaceVariant);

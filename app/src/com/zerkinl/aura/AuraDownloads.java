@@ -81,6 +81,8 @@ public final class AuraDownloads {
         public transient long blockSize;
         public transient Thread[] workers;
         public transient Thread thread;
+        /** Тело ответа, который уже скачал Gecko: сохраняем напрямую. */
+        public transient java.io.InputStream stream;
     }
 
     private final List<Entry> entries = new ArrayList<>();
@@ -185,6 +187,92 @@ public final class AuraDownloads {
         return e;
     }
 
+    /**
+     * Ответ, который браузерный движок уже получил (например, PDF после формы
+     * или с куками). Просто сохраняем его тело — заново по ссылке не ходим,
+     * иначе вместо файла скачивается страница.
+     */
+    public Entry addStream(final InputStream body, String contentDisposition,
+                           String mime, String sourceUrl) {
+        final Entry e = new Entry();
+        synchronized (this) {
+            e.id = nextId++;
+            e.url = sourceUrl == null ? "" : sourceUrl;
+            e.name = fileName(contentDisposition, sourceUrl, extFor(mime), "aura_download");
+            e.mime = mime == null ? "application/octet-stream" : mime;
+            e.time = System.currentTimeMillis();
+            e.status = PENDING;
+            e.stream = body;
+            entries.add(0, e);
+            save();
+        }
+        run(e);
+        return e;
+    }
+
+    /** Тело ответа → временный файл → обычное сохранение. */
+    private void copyStream(Entry e) {
+        InputStream in = e.stream;
+        try {
+            synchronized (this) {
+                e.status = RUNNING;
+                save();
+            }
+            createTarget(e);
+            OutputStream out = openOutput(e);
+            try {
+                byte[] buf = new byte[262144];
+                int r;
+                long done = 0;
+                long last = 0;
+                while ((r = in.read(buf)) != -1) {
+                    if (e.cancelled || e.paused) break;
+                    out.write(buf, 0, r);
+                    done += r;
+                    e.done = done;
+                    long now = System.currentTimeMillis();
+                    if (now - last > 300) {
+                        last = now;
+                        notifyProgress(e, false);
+                    }
+                }
+            } finally {
+                out.close();
+            }
+            if (e.cancelled) {
+                deleteFile(e);
+                return;
+            }
+            if (e.paused) {
+                e.status = PAUSED;
+                synchronized (this) {
+                    save();
+                }
+                deleteFile(e);
+                e.uri = null;
+                e.path = null;
+                notifyProgress(e, false);
+                return;
+            }
+            finish(e);
+        } catch (Throwable t) {
+            if (!e.cancelled && !e.paused) {
+                e.status = FAILED;
+                e.error = t.getMessage() == null ? "Ошибка загрузки" : t.getMessage();
+                synchronized (this) {
+                    save();
+                }
+                notifyDone(e);
+            }
+        } finally {
+            try {
+                if (in != null) in.close();
+            } catch (Throwable ignored) {
+            }
+            e.stream = null;
+        }
+    }
+
     /** Уже сохранённый файл (data: URL) — добавляем как готовую запись. */
     public Entry addSaved(String name, String mime, byte[] data) {
         Entry e = new Entry();
@@ -236,10 +324,16 @@ public final class AuraDownloads {
         }
     }
 
-    public synchronized void resumeAll() {
-        for (Entry e : new ArrayList<>(entries)) {
-            if (e.status == PAUSED) resume(e.id);
+    public void resumeAll() {
+        // Список собираем под монитором, а resume() зовём уже без него:
+        // resume ждёт потоки, а им нужен тот же монитор.
+        final ArrayList<Long> ids = new ArrayList<>();
+        synchronized (this) {
+            for (Entry e : entries) {
+                if (e.status == PAUSED) ids.add(e.id);
+            }
         }
+        for (long id : ids) resume(id);
     }
 
     /** Пауза: потоки аккуратно остановятся, недокачанные куски останутся. */
@@ -252,12 +346,18 @@ public final class AuraDownloads {
         notifyProgress(e, false);
     }
 
-    public synchronized void resume(long id) {
-        Entry e = find(id);
-        if (e == null || e.status != PAUSED) return;
+    public void resume(long id) {
+        final Entry e;
+        final Thread[] old;
+        synchronized (this) {
+            e = find(id);
+            if (e == null || e.status != PAUSED) return;
+            old = e.workers;
+        }
         // Ждём, пока потоки от паузы реально остановятся, иначе начнём
-        // писать в те же куски одновременно.
-        Thread[] old = e.workers;
+        // писать в те же куски одновременно. Ждём БЕЗ монитора: потоки
+        // внутри notifyThrottled берут этот же монитор, и join под ним
+        // замораживал интерфейс на 1,5 секунды на каждый поток.
         if (old != null) {
             for (Thread t : old) {
                 try {
@@ -266,25 +366,28 @@ public final class AuraDownloads {
                 }
             }
         }
-        if (e.blockDone != null && e.blockSize > 0) {
-            long sum = 0;
-            for (int i = 0; i < e.blockDone.length; i++) {
-                if (e.blockDone[i]) {
-                    long start = i * e.blockSize;
-                    long end = Math.min(start + e.blockSize - 1, e.total - 1);
-                    sum += end - start + 1;
+        synchronized (this) {
+            if (e.status != PAUSED) return; // пока ждали, могли отменить
+            if (e.blockDone != null && e.blockSize > 0) {
+                long sum = 0;
+                for (int i = 0; i < e.blockDone.length; i++) {
+                    if (e.blockDone[i]) {
+                        long start = i * e.blockSize;
+                        long end = Math.min(start + e.blockSize - 1, e.total - 1);
+                        sum += end - start + 1;
+                    }
                 }
+                e.done = sum;
+                e.nextBlock = new java.util.concurrent.atomic.AtomicLong(0);
             }
-            e.done = sum;
-            e.nextBlock = new java.util.concurrent.atomic.AtomicLong(0);
+            e.paused = false;
+            e.cancelled = false;
+            e.resuming = true;
+            e.status = RUNNING;
+            save();
+            run(e);
+            notifyProgress(e, true);
         }
-        e.paused = false;
-        e.cancelled = false;
-        e.resuming = true;
-        e.status = RUNNING;
-        save();
-        run(e);
-        notifyProgress(e, true);
     }
 
     public synchronized void cancel(long id) {
@@ -331,6 +434,10 @@ public final class AuraDownloads {
     // ---------------------------------------------------------------- скачивание
 
     private void process(Entry e) {
+        if (e.stream != null) {
+            copyStream(e);
+            return;
+        }
         Response probe = null;
         final boolean resuming = e.resuming;
         byte[] head = new byte[24];
@@ -382,7 +489,7 @@ public final class AuraDownloads {
             e.total = total > 0 ? total : 0;
             e.ranges = ranges;
 
-            if (!resuming) createTarget(e);
+            if (!resuming || (e.uri == null && e.path == null)) createTarget(e);
             e.resuming = false;
             notifyProgress(e, true);
 
@@ -401,6 +508,7 @@ public final class AuraDownloads {
                     save();
                 }
                 notifyDone(e);
+                deleteTemp(e);
                 deleteTemps(e);
             }
         } finally {
@@ -492,6 +600,10 @@ public final class AuraDownloads {
                     save();
                 }
                 deleteFile(e);
+                // цели больше нет: при «Продолжить» создадим её заново,
+                // иначе финальная запись шла бы в удалённую строку MediaStore
+                e.uri = null;
+                e.path = null;
                 notifyProgress(e, false);
                 return;
             }
@@ -611,6 +723,7 @@ public final class AuraDownloads {
                 save();
             }
             notifyDone(e);
+            deleteTemp(e);
             return;
         }
         try {
@@ -676,7 +789,9 @@ public final class AuraDownloads {
                 if (take < r) break;
             }
             if (e.cancelled || e.paused) return false;
-            e.blockBytes[i] = written;
+            // повтор блока мог записать меньше прошлой попытки — берём лучшее,
+            // иначе итоговая проверка ложно ругалась «часть не докачалась»
+            e.blockBytes[i] = Math.max(e.blockBytes[i], written);
             boolean ok = written >= expected;
             e.blockDone[i] = ok;
             return ok;
@@ -850,7 +965,7 @@ public final class AuraDownloads {
             File tmp = new File(app.getCacheDir(), "dl");
             File[] files = tmp.listFiles();
             if (files == null) return;
-            String prefix = e.id + "_";
+            String prefix = e.id + ".";
             for (File f : files) {
                 if (f.getName().startsWith(prefix)) f.delete();
             }
@@ -907,12 +1022,13 @@ public final class AuraDownloads {
             String text;
             if (e.status == PAUSED) text = "Пауза · " + size(e.done);
             else if (e.status == RUNNING) text = e.total > 0
-                    ? Math.round(100f * e.done / e.total) + "% · " + size(e.done) + " из " + size(e.total)
+                    ? Math.min(100, Math.round(100f * e.done / e.total)) + "% · "
+                    + size(e.done) + " из " + size(e.total)
                     : size(e.done);
             else text = "Загрузка";
             b.setContentText(text);
             if (e.total > 0) {
-                b.setProgress(100, Math.round(100f * e.done / e.total), false);
+                b.setProgress(100, Math.min(100, Math.round(100f * e.done / e.total)), false);
             } else {
                 b.setProgress(0, 0, true);
             }

@@ -40,7 +40,8 @@ public class PageView extends FrameLayout {
 
         boolean onExternalApp(String url);
 
-        boolean onLongPress(String url, boolean image);
+        /** Адрес картинки и/или ссылки; что-то одно может быть null. */
+        boolean onLongPress(String image, String link);
 
         void onBlocked();
 
@@ -53,16 +54,34 @@ public class PageView extends FrameLayout {
     private View error;
     private TextView errorTitle;
     private boolean errorShown;
+    /** Временные окна для target=_blank: их надо уничтожать, иначе утечка. */
+    private final java.util.ArrayList<WebView> popups = new java.util.ArrayList<>();
 
     // потянуть вниз, чтобы обновить
     private FrameLayout pullBox;
     private Icon pullIcon;
     private android.animation.ObjectAnimator spin;
     private final int touchSlop;
-    private String auraUa = "Aura/1.4";
     private float pullStartX, pullStartY;
     private boolean pulling, canPullTouch, refreshing;
     private Runnable refreshTimeout;
+
+    /** Долгое нажатие на картинку внутри ссылки: достаём и адрес картинки, и ссылку. */
+    private final android.os.Handler hrefHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper()) {
+                @Override
+                public void handleMessage(android.os.Message msg) {
+                    try {
+                        android.os.Bundle b = msg.getData();
+                        String src = b == null ? null : b.getString("src");
+                        String href = b == null ? null : b.getString("url");
+                        if (src != null && src.isEmpty()) src = null;
+                        if (href != null && href.isEmpty()) href = null;
+                        if (src != null || href != null) cb.onLongPress(src, href);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
 
     /** Запрос файлового пикера из страницы. */
     public static final int FILE_PICK = 9021;
@@ -98,14 +117,7 @@ public class PageView extends FrameLayout {
         web.setHorizontalScrollBarEnabled(false);
 
         WebSettings s = web.getSettings();
-        String abi = android.os.Build.SUPPORTED_ABIS.length > 0
-                ? android.os.Build.SUPPORTED_ABIS[0] : "unknown";
-        String release = android.os.Build.VERSION.RELEASE;
-        String model = android.os.Build.MODEL;
-        auraUa = "Mozilla/5.0 (Linux; Android " + release + "; " + model
-                + "; " + abi + ") AppleWebKit/537.36 (KHTML, like Gecko) "
-                + "Chrome/124.0.0.0 Mobile Safari/537.36 Aura/1.4";
-        s.setUserAgentString(auraUa);
+        // Свой UA не подставляем: движок сам честно представляется сайтам.
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
@@ -237,15 +249,22 @@ public class PageView extends FrameLayout {
             }
 
             @Override
+            public void onCloseWindow(WebView w) {
+                // окно закрылось само (window.close) — иначе висело бы в памяти
+                releasePopup(w);
+            }
+
+            @Override
             public boolean onCreateWindow(WebView v, boolean isDialog, boolean isUserGesture,
                                           android.os.Message resultMsg) {
                 try {
                     final WebView tmp = new WebView(getContext());
+                    popups.add(tmp);
                     tmp.setWebViewClient(new WebViewClient() {
                         @Override
                         public boolean shouldOverrideUrlLoading(WebView view, String url) {
                             cb.onNewWindow(url);
-                            tmp.destroy();
+                            releasePopup(tmp);
                             return true;
                         }
                     });
@@ -268,28 +287,67 @@ public class PageView extends FrameLayout {
                     }
                     fileCallback = null;
                 }
-                android.content.Intent intent;
+                android.content.Intent intent = null;
                 try {
                     intent = params.createIntent();
-                } catch (Throwable t) {
+                } catch (Throwable ignored) {
+                }
+                if (intent == null) {
                     intent = new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT);
                     intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
                     intent.setType("*/*");
                 }
-                intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 try {
-                    android.app.Activity act = (android.app.Activity) getContext();
-                    fileCallback = callback;
-                    act.startActivityForResult(intent, FILE_PICK);
-                    return true;
-                } catch (Throwable t) {
-                    fileCallback = null;
-                    try {
-                        callback.onReceiveValue(null);
-                    } catch (Throwable ignored) {
+                    if (params.getMode()
+                            == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        intent.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
                     }
-                    return false;
+                    String[] accept = params.getAcceptTypes();
+                    if (accept != null) {
+                        java.util.ArrayList<String> mimes = new java.util.ArrayList<>();
+                        for (String a : accept) {
+                            if (a == null) continue;
+                            String type = a.trim().toLowerCase(java.util.Locale.US);
+                            if (type.contains("/") && !type.contains("*")) mimes.add(type);
+                        }
+                        if (!mimes.isEmpty()) {
+                            intent.putExtra(android.content.Intent.EXTRA_MIME_TYPES,
+                                    mimes.toArray(new String[0]));
+                        }
+                    }
+                } catch (Throwable ignored) {
                 }
+                intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                android.app.Activity act = null;
+                try {
+                    act = (android.app.Activity) getContext();
+                } catch (Throwable ignored) {
+                }
+                if (act != null) {
+                    fileCallback = callback;
+                    try {
+                        act.startActivityForResult(intent, FILE_PICK);
+                        return true;
+                    } catch (Throwable t) {
+                        try {
+                            android.content.Intent fallback = new android.content.Intent(
+                                    android.content.Intent.ACTION_GET_CONTENT);
+                            fallback.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+                            fallback.setType("*/*");
+                            fallback.addFlags(
+                                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            act.startActivityForResult(fallback, FILE_PICK);
+                            return true;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                fileCallback = null;
+                try {
+                    callback.onReceiveValue(null);
+                } catch (Throwable ignored) {
+                }
+                return false;
             }
         });
 
@@ -307,15 +365,22 @@ public class PageView extends FrameLayout {
                 try {
                     WebView.HitTestResult hit = web.getHitTestResult();
                     if (hit == null) return false;
-                    String extra = hit.getExtra();
-                    if (extra == null || extra.isEmpty()) return false;
                     int type = hit.getType();
-                    if (type == WebView.HitTestResult.IMAGE_TYPE
-                            || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
-                        return cb.onLongPress(extra, true);
+                    String extra = hit.getExtra();
+                    if (type == WebView.HitTestResult.IMAGE_TYPE) {
+                        if (extra == null || extra.isEmpty()) return false;
+                        return cb.onLongPress(extra, null);
+                    }
+                    if (type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+                        // Тут extra — ссылка, а адрес картинки надо спросить отдельно.
+                        android.os.Message msg = android.os.Message.obtain();
+                        msg.setTarget(hrefHandler);
+                        web.requestFocusNodeHref(msg);
+                        return true;
                     }
                     if (type == WebView.HitTestResult.SRC_ANCHOR_TYPE) {
-                        return cb.onLongPress(extra, false);
+                        if (extra == null || extra.isEmpty()) return false;
+                        return cb.onLongPress(null, extra);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -380,6 +445,12 @@ public class PageView extends FrameLayout {
                 break;
         }
         return false;
+    }
+
+    /** WebView просит не перехватывать касания — жесту обновления это мешает. */
+    @Override
+    public void requestDisallowInterceptTouchEvent(boolean disallow) {
+        // намеренно игнорируем
     }
 
     @Override
@@ -483,15 +554,8 @@ public class PageView extends FrameLayout {
                     + "if(!window.chrome.loadTimes)window.chrome.loadTimes=function(){"
                     + "return{requestTime:0,startLoadTime:0,commitLoadTime:0,"
                     + "finishDocumentLoadTime:0,finishLoadTime:0};};"
-                    + "var d={name:'Aura',version:'1.4',android:'"
-                    + esc(android.os.Build.VERSION.RELEASE) + "',model:'"
-                    + esc(android.os.Build.MODEL) + "',arch:'"
-                    + esc(android.os.Build.SUPPORTED_ABIS.length > 0
-                            ? android.os.Build.SUPPORTED_ABIS[0] : "unknown")
-                    + "'};"
+                    + "var d={name:'Aura',version:'1.6'};"
                     + "window.aura=d;navigator.aura=d;"
-                    + "try{Object.defineProperty(navigator,'userAgent',"
-                    + "{get:function(){return '" + esc(auraUa) + "';}});}catch(e){}"
                     + "}catch(e){}})()";
             web.evaluateJavascript(js, null);
         } catch (Throwable ignored) {
@@ -564,10 +628,26 @@ public class PageView extends FrameLayout {
         return t == null ? "" : t;
     }
 
+    /** Временное окно больше не нужно: не уничтожаем из его же колбэка. */
+    private void releasePopup(final WebView w) {
+        if (w == null) return;
+        popups.remove(w);
+        w.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    w.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
     private void showError(String text) {
         errorShown = true;
         if (error == null) buildError();
         errorTitle.setText(text);
+        error.animate().cancel();
         error.setAlpha(0f);
         error.setVisibility(VISIBLE);
         error.animate().alpha(1f).setDuration(220).start();
@@ -582,7 +662,8 @@ public class PageView extends FrameLayout {
             error.animate().alpha(0f).setDuration(180).withEndAction(new Runnable() {
                 @Override
                 public void run() {
-                    error.setVisibility(GONE);
+                    // за время анимации ошибку могли показать снова
+                    if (!errorShown) error.setVisibility(GONE);
                 }
             }).start();
         }
@@ -637,6 +718,13 @@ public class PageView extends FrameLayout {
     }
 
     public void destroy() {
+        for (WebView w : new java.util.ArrayList<>(popups)) {
+            try {
+                w.destroy();
+            } catch (Throwable ignored) {
+            }
+        }
+        popups.clear();
         if (refreshTimeout != null) {
             removeCallbacks(refreshTimeout);
             refreshTimeout = null;

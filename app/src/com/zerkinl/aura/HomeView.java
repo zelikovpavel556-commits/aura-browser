@@ -30,6 +30,7 @@ public class HomeView extends ScrollView {
 
     private final Palette p;
     private final Listener listener;
+    private final boolean fresh;
     private final LinearLayout body;
     private EditText search;
     private LinearLayout tiles;
@@ -37,9 +38,14 @@ public class HomeView extends ScrollView {
     private View recentSection;
 
     public HomeView(Context c, Palette p, Listener l) {
+        this(c, p, l, false);
+    }
+
+    public HomeView(Context c, Palette p, Listener l, boolean fresh) {
         super(c);
         this.p = p;
         this.listener = l;
+        this.fresh = fresh;
 
         setFillViewport(true);
         setVerticalScrollBarEnabled(false);
@@ -58,18 +64,19 @@ public class HomeView extends ScrollView {
 
     private void build() {
         Context c = getContext();
-        int pad = U.dp(20);
+        int pad = U.dp(fresh ? 24 : 20);
 
         // приветствие
         LinearLayout head = U.col(c);
         head.setPadding(pad, U.dp(6), pad, 0);
 
-        TextView hello = U.text(c, greeting(), 13, p.primary, true);
-        hello.setLetterSpacing(0.08f);
+        TextView hello = U.text(c, greeting(), fresh ? 15 : 13, p.primary, true);
+        hello.setLetterSpacing(fresh ? 0.14f : 0.08f);
         hello.setText(hello.getText().toString().toUpperCase());
         head.addView(hello);
 
-        TextView title = U.bold(c, "Куда пойдём?", 33, p.onSurface);
+        TextView title = U.bold(c, fresh ? "Привет. Куда отправляемся?" : "Куда пойдём?",
+                fresh ? 39 : 33, p.onSurface);
         title.setLetterSpacing(-0.02f);
         LinearLayout.LayoutParams tlp = U.wrap();
         tlp.topMargin = U.dp(6);
@@ -78,7 +85,8 @@ public class HomeView extends ScrollView {
 
         // поиск
         FrameLayout pill = new FrameLayout(c);
-        pill.setBackground(U.round(p.cHigh, 29));
+        pill.setBackground(U.round(fresh ? Palette.alpha(p.primary, 0.14f) : p.cHigh,
+                fresh ? 34 : 29));
         pill.setElevation(U.elev(2));
 
         Icon ic = new Icon(c).type(Icon.SEARCH).color(p.onSurfaceVariant);
@@ -92,7 +100,7 @@ public class HomeView extends ScrollView {
         search.setHint("Поиск в интернете");
         search.setHintTextColor(Palette.alpha(p.onSurfaceVariant, 0.85f));
         search.setTextColor(p.onSurface);
-        search.setTextSize(15.5f);
+        search.setTextSize(fresh ? 17.5f : 15.5f);
         search.setSingleLine(true);
         search.setInputType(InputType.TYPE_CLASS_TEXT);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
@@ -106,10 +114,11 @@ public class HomeView extends ScrollView {
         pill.addView(search, slp);
 
         FrameLayout go = new FrameLayout(c);
-        go.setBackground(U.round(p.primary, 22));
+        go.setBackground(U.round(p.primary, fresh ? 26 : 22));
         Icon gicon = new Icon(c).type(Icon.FORWARD).color(p.onPrimary).stroke(2.1f);
         go.addView(gicon, new FrameLayout.LayoutParams(U.dp(18), U.dp(18), Gravity.CENTER));
-        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(U.dp(40), U.dp(40),
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(
+                U.dp(fresh ? 48 : 40), U.dp(fresh ? 48 : 40),
                 Gravity.END | Gravity.CENTER_VERTICAL);
         glp.rightMargin = U.dp(9);
         pill.addView(go, glp);
@@ -133,12 +142,13 @@ public class HomeView extends ScrollView {
         });
 
         LinearLayout.LayoutParams plp = U.fill();
-        plp.setMargins(pad, U.dp(22), pad, 0);
-        plp.height = U.dp(58);
+        plp.setMargins(pad, U.dp(fresh ? 30 : 22), pad, 0);
+        plp.height = U.dp(fresh ? 70 : 58);
         body.addView(pill, plp);
 
         // быстрый доступ
-        TextView quick = U.text(c, "Быстрый доступ", 13, p.onSurfaceVariant, true);
+        TextView quick = U.text(c, fresh ? "ЧАСТО ИСПОЛЬЗУЕМОЕ" : "Быстрый доступ",
+                fresh ? 12 : 13, p.onSurfaceVariant, true);
         LinearLayout.LayoutParams qlp = U.wrap();
         qlp.setMargins(pad, U.dp(28), pad, 0);
         body.addView(quick, qlp);
@@ -171,6 +181,10 @@ public class HomeView extends ScrollView {
         body.addView(tail, tailLp);
 
         refresh();
+    }
+
+    public View view() {
+        return this;
     }
 
     public void refresh() {

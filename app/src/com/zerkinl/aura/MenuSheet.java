@@ -83,7 +83,7 @@ public class MenuSheet extends Sheet {
         body.addView(row(Icon.SHIELD, "Улучшения", null, PATCHES));
         body.addView(row(Icon.TUNE, "Настройки", null, SETTINGS));
 
-        ScrollView sc = new ScrollView(getContext());
+        final ScrollView sc = new ScrollView(getContext());
         sc.setVerticalScrollBarEnabled(false);
         sc.addView(body);
         card.addView(sc, new LinearLayout.LayoutParams(
@@ -91,6 +91,25 @@ public class MenuSheet extends Sheet {
 
         LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams) sc.getLayoutParams();
         clp.bottomMargin = 0;
+
+        // WRAP_CONTENT у ScrollView означает «во всю высоту содержимого»:
+        // меню выше экрана уезжало за верх и не прокручивалось. Меряем и
+        // ограничиваем высоту экраном.
+        final LinearLayout measured = body;
+        sc.post(new Runnable() {
+            @Override
+            public void run() {
+                int max = getResources().getDisplayMetrics().heightPixels
+                        - U.statusInset - U.dp(92);
+                if (max < U.dp(200)) return;
+                int want = measured.getHeight();
+                if (want <= max) return;
+                LinearLayout.LayoutParams lp =
+                        (LinearLayout.LayoutParams) sc.getLayoutParams();
+                lp.height = max;
+                sc.setLayoutParams(lp);
+            }
+        });
 
         super.show();
     }

@@ -16,3 +16,4 @@ keystore.jks
 *.log
 __pycache__/
 *.pyc
+*.idsig
