@@ -292,9 +292,9 @@ public final class AuraDownloads {
             entries.add(0, e);
         }
         try {
+            // data: URL — длину знаем заранее, как и размер из заголовков движка
+            e.total = data.length;
             createTarget(e);
-            // размер уже известен из заголовков движка — показываем его сразу,
-            // а не после первой сотни килобайт
             notifyProgress(e, false);
             OutputStream out = openOutput(e);
             try {
