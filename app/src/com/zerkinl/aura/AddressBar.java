@@ -28,6 +28,8 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 
 import java.util.ArrayList;
+import com.zerkinl.glass.GlassView;
+
 
 /** Адресная строка: пилюля, которая умеет превращаться в поле ввода. */
 public class AddressBar extends FrameLayout {

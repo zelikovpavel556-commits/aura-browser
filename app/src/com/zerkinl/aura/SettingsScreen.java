@@ -17,6 +17,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.List;
+import com.zerkinl.glass.GlassView;
+
 
 /** Настройки: тема, цвет, поиск, данные. */
 public class SettingsScreen extends FrameLayout {
@@ -453,7 +455,7 @@ public class SettingsScreen extends FrameLayout {
             ver = getContext().getPackageManager()
                     .getPackageInfo(getContext().getPackageName(), 0).versionName;
         } catch (Exception e) {
-            ver = "1.7";
+            ver = "1.8";
         }
         TextView v = U.text(getContext(), "Версия " + ver + " · Material You",
                 12, p.onSurfaceVariant);

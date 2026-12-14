@@ -39,7 +39,7 @@ public final class GeckoEngineView extends FrameLayout {
         void onDownload(String url, String contentDisposition, String mime);
 
         /** Готовое тело ответа: Gecko уже скачал файл, его надо просто сохранить. */
-        void onDownloadStream(java.io.InputStream body, String contentDisposition,
+        void onDownloadStream(java.io.InputStream body, long length, String contentDisposition,
                               String mime, String url);
 
         void onBeforeUnload(
@@ -67,6 +67,7 @@ public final class GeckoEngineView extends FrameLayout {
         boolean canBack;
         boolean canForward;
         int scrollY;
+        int id;
 
         TabSession(GeckoSession s) {
             session = s;
@@ -155,6 +156,7 @@ public final class GeckoEngineView extends FrameLayout {
                 .build();
         GeckoSession s = new GeckoSession(opts);
         t = new TabSession(s);
+        t.id = id;
         bind(t);
         tabs.put(id, t);
         try {
@@ -181,8 +183,20 @@ public final class GeckoEngineView extends FrameLayout {
             }
 
             @Override
-            public GeckoResult<GeckoSession> onNewSession(GeckoSession s, String uri) {
-                return null; // новые окна не создаём — это падение Gecko
+            public GeckoResult<GeckoSession> onNewSession(GeckoSession s, final String uri) {
+                // Второе окно Gecko — это отдельная вкладка со своим интерфейсом,
+                // и создавать её здесь нечем. Но и возвращать null нельзя: ссылки
+                // с target="_blank" (а их на сайтах большинство) просто молчали.
+                // Поэтому грузим ту же ссылку в текущей вкладке.
+                if (uri != null && !uri.isEmpty()) {
+                    post(new Runnable() {
+                        @Override
+                        public void run() {
+                            load(t.id, uri);
+                        }
+                    });
+                }
+                return null;
             }
 
             @Override
@@ -244,6 +258,14 @@ public final class GeckoEngineView extends FrameLayout {
                 final String u = response.uri;
                 final String cd = response.headers.get("Content-Disposition");
                 final String mime = response.headers.get("Content-Type");
+                long len = -1;
+                try {
+                    String cl = response.headers.get("Content-Length");
+                    if (cl != null) len = Long.parseLong(cl.trim());
+                } catch (Throwable ignored) {
+                    // без длины будет 0 — просто не показываем проценты
+                }
+                final long length = len;
                 final java.io.InputStream body = response.body;
                 post(new Runnable() {
                     @Override
@@ -253,7 +275,7 @@ public final class GeckoEngineView extends FrameLayout {
                             return;
                         }
                         if (body != null) {
-                            listener.onDownloadStream(body, cd, mime, u);
+                            listener.onDownloadStream(body, length, cd, mime, u);
                         } else {
                             listener.onDownload(u, cd, mime);
                         }

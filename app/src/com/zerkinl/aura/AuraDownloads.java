@@ -193,11 +193,14 @@ public final class AuraDownloads {
      * иначе вместо файла скачивается страница.
      */
     public Entry addStream(final InputStream body, String contentDisposition,
-                           String mime, String sourceUrl) {
+                           String mime, String sourceUrl, long length) {
         final Entry e = new Entry();
         synchronized (this) {
             e.id = nextId++;
             e.url = sourceUrl == null ? "" : sourceUrl;
+            // длина из заголовков движка: без неё вес и проценты не показывались
+            // до первой паузы, потому что поток уже открыт и заголовков у нас нет
+            e.total = Math.max(0, length);
             e.name = fileName(contentDisposition, sourceUrl, extFor(mime), "aura_download");
             e.mime = mime == null ? "application/octet-stream" : mime;
             e.time = System.currentTimeMillis();
@@ -219,6 +222,9 @@ public final class AuraDownloads {
                 save();
             }
             createTarget(e);
+            // размер уже известен из заголовков движка — показываем его сразу,
+            // а не после первой сотни килобайт
+            notifyProgress(e, false);
             OutputStream out = openOutput(e);
             try {
                 byte[] buf = new byte[262144];
@@ -287,6 +293,9 @@ public final class AuraDownloads {
         }
         try {
             createTarget(e);
+            // размер уже известен из заголовков движка — показываем его сразу,
+            // а не после первой сотни килобайт
+            notifyProgress(e, false);
             OutputStream out = openOutput(e);
             try {
                 out.write(data);

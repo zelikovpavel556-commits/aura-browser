@@ -6,6 +6,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import com.zerkinl.glass.GlassView;
+
 
 /** Нижняя панель: скрим, карточка со скруглёнными углами, потянуть вниз чтобы закрыть. */
 public abstract class Sheet extends FrameLayout {

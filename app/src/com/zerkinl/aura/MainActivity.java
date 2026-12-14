@@ -40,6 +40,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import com.zerkinl.glass.GlassView;
+
 
 public class MainActivity extends Activity
         implements HomeView.Listener, AddressBar.Listener {
@@ -1720,6 +1722,7 @@ public class MainActivity extends Activity
 
                 @Override
                 public void onDownloadStream(final java.io.InputStream body,
+                                             final long length,
                                              final String disposition,
                                              final String mime, final String u) {
                     runOnUiThread(new Runnable() {
@@ -1728,7 +1731,7 @@ public class MainActivity extends Activity
                             // Файл уже получен движком: сохраняем именно его,
                             // а не скачиваем ссылку заново (иначе вместо PDF — страница).
                             AuraDownloads.Entry e = AuraDownloads.get()
-                                    .addStream(body, disposition, mime, u);
+                                    .addStream(body, disposition, mime, u, length);
                             startDownloadService();
                             toast("Скачиваю: " + U.ellipsize(e.name, 28));
                         }
